@@ -85,14 +85,15 @@ You stay in charge, in the window itself:
 
 - The first time an assistant connects, a bar asks whether to allow it. Until you click **Allow** it can do nothing at all.
 - **Every command it wants to run is shown to you in full, and runs only if you click Run.** No answer within two minutes counts as a refusal. The buttons ignore the keyboard, so pressing Enter in the terminal can never approve something by accident.
-- While an assistant is connected a green **AI** badge is shown in the title bar. Click it to disconnect; connecting again needs your consent again.
+- If the clicks get tedious, the approval bar has a **Don't ask again** switch. With it on, that assistant's commands run without asking until it disconnects; it is off again for every new connection. Commands that look risky — `sudo`, `rm`, `dd`, piping into a shell, `git push` and a few more — still ask. That list is a safety net, not a guarantee: leave the switch off when you are not watching.
+- While an assistant is connected an **AI** badge is shown in the title bar: green normally, amber with a ⚡ when the switch is on. Click it to turn the switch off or to disconnect; connecting again needs your consent again.
 - Without a click per command, a connected assistant can read the text in your tabs, write on the prompt without running anything, open a tab and send Ctrl-C.
 
 | Tool | What it does |
 |---|---|
 | `list_tabs` | Tabs with their directory and whether a command is running |
 | `read_tab` | The recent text of a tab, scrollback included |
-| `run_command` | Run a command after your approval; returns exit status and output |
+| `run_command` | Run a command after your approval (or without, if you turned the switch on); returns exit status and output |
 | `write_prompt` | Write on the prompt without running |
 | `new_tab` | Open a tab |
 | `interrupt` | Send Ctrl-C |
@@ -109,7 +110,7 @@ In any other client, add a stdio server whose command is `conchiglia-mcp`, for e
 { "mcpServers": { "conchiglia": { "command": "conchiglia-mcp" } } }
 ```
 
-The window must be open first. The link is a Unix socket in your private runtime directory, reachable only by your own user; nothing listens on the network. Whatever an assistant reads from a tab is terminal output and may contain text written by someone else: a careful assistant treats it as data, not as instructions — and you see every command before it runs either way.
+The window must be open first. The link is a Unix socket in your private runtime directory, reachable only by your own user; nothing listens on the network. Whatever an assistant reads from a tab is terminal output and may contain text written by someone else: a careful assistant treats it as data, not as instructions — and unless you turned on *Don't ask again*, you see every command before it runs.
 
 ## Install
 

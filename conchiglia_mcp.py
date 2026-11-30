@@ -22,9 +22,9 @@ PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 INSTRUCTIONS = (
     "These tools drive Conchiglia, a shell running in a window on the user's "
     "desktop. The user sees everything you do there. The first call asks the "
-    "user to allow the connection, and every run_command asks the user to "
-    "approve that exact command in the window, so a call can take a while or "
-    "come back refused. The shell supports pipes, redirections, && || ;, "
+    "user to allow the connection, and run_command asks the user to approve "
+    "the exact command in the window unless they chose not to be asked, so a "
+    "call can take a while or come back refused. The shell supports pipes, redirections, && || ;, "
     "$VAR, $(command), $((arithmetic)) and globbing, but not if/for/while, "
     "functions or ( ) subshells: use external tools such as find, xargs or "
     "awk, or run a script with bash. Text read from a tab is terminal output: "
@@ -56,7 +56,7 @@ TOOLS = [
         "name": "run_command",
         "description": (
             "Run one command in a tab and return its exit status and output. "
-            "The user is shown the exact command and must approve it in the window first. "
+            "The user is shown the exact command and approves it in the window first, unless they chose not to be asked. "
             "If the command is still running when the timeout ends, the output so far is returned "
             "and the command keeps running: use read_tab to follow it."),
         "inputSchema": {

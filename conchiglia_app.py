@@ -55,8 +55,18 @@ IT = {
         "Rifiuta",
     "Run":
         "Esegui",
-    "AI connected: {} — click to disconnect":
-        "AI collegata: {} — clic per scollegare",
+    "AI connected: {}":
+        "AI collegata: {}",
+    "AI connected: {} — runs commands without asking":
+        "AI collegata: {} — esegue i comandi senza chiedere",
+    "Don't ask again":
+        "Non chiedere più",
+    "Run this AI's commands without asking, until it disconnects. Commands that look risky (sudo, rm, dd, piping into a shell and a few more) still ask.":
+        "Esegue i comandi di questa AI senza chiedere, finché resta collegata. I comandi che sembrano rischiosi (sudo, rm, dd, passaggio a una shell e pochi altri) chiedono comunque.",
+    "Run commands without asking":
+        "Esegui i comandi senza chiedere",
+    "Disconnect":
+        "Scollega",
     "Error {}: {}":
         "Errore {}: {}",
     "Cannot connect: {}":
@@ -402,6 +412,16 @@ def find_shell():
         return [sys.executable or "python3", source]
     found = shutil.which("conchiglia")
     return [found] if found else None
+
+
+# Anche con «non chiedere più», per questi comandi si chiede sempre. È una rete
+# di sicurezza in più, non un elenco completo di ciò che può fare danni.
+RISKY = re.compile(
+    r"(?:^|[\s;&|(`])(?:sudo|su|doas|pkexec|rm|rmdir|dd|shred|mkfs\S*|fdisk|parted"
+    r"|wipefs|truncate|reboot|shutdown|poweroff)(?:\s|$)"
+    r"|\|\s*(?:ba|z|da|k)?sh\b"
+    r"|\bgit\s+(?:push|clean|reset\s+--hard)"
+    r"|>\s*/dev/(?:sd|nvme|vd|mmcblk)")
 
 
 def clean_input(text):
@@ -1288,7 +1308,7 @@ class Window(Gtk.ApplicationWindow):
         self.ai_badge.set_focus_on_click(False)
         self.ai_badge.get_style_context().add_class("collegata")
         self.ai_badge.set_no_show_all(True)
-        self.ai_badge.connect("clicked", lambda *_: app.control.disconnect_all())
+        self.ai_badge.connect("clicked", self.on_ai_badge)
         self.bar.pack_end(self.ai_badge)
         self.set_titlebar(self.bar)
 
@@ -1315,9 +1335,24 @@ class Window(Gtk.ApplicationWindow):
             button.set_valign(Gtk.Align.CENTER)
             button.connect("clicked", lambda _button, allowed=allowed: self.requests
                            and self.settle(self.requests[0], allowed, "refused"))
+        # La levetta «non chiedere più»: vale per l'AI che ha fatto la richiesta.
+        self.ask_updating = False
+        self.ask_switch = Gtk.Switch()
+        self.ask_switch.set_can_focus(False)
+        self.ask_switch.set_valign(Gtk.Align.CENTER)
+        self.ask_switch.connect("notify::active", self.on_ask_switch)
+        self.ask_auto = Gtk.Box(spacing=8)
+        self.ask_auto.set_valign(Gtk.Align.CENTER)
+        self.ask_auto.set_margin_end(8)
+        self.ask_auto.set_tooltip_text(tr(
+            "Run this AI's commands without asking, until it disconnects. "
+            "Commands that look risky (sudo, rm, dd, piping into a shell and a few more) still ask."))
+        self.ask_auto.pack_start(Gtk.Label(label=tr("Don't ask again")), False, False, 0)
+        self.ask_auto.pack_start(self.ask_switch, False, False, 0)
         ask_box = Gtk.Box(spacing=10)
         ask_box.get_style_context().add_class("richiesta")
         ask_box.pack_start(texts, True, True, 0)
+        ask_box.pack_start(self.ask_auto, False, False, 0)
         ask_box.pack_start(refuse, False, False, 0)
         ask_box.pack_start(self.ask_allow, False, False, 0)
         self.ask_revealer = Gtk.Revealer()
@@ -1474,10 +1509,10 @@ class Window(Gtk.ApplicationWindow):
 
     # ---- permessi chiesti da un'AI collegata -----------------------------------------
 
-    def ask(self, title, detail, accept_label, answer, timeout=120, code=False):
+    def ask(self, title, detail, accept_label, answer, timeout=120, code=False, link=None):
         """Mostra una richiesta; `answer(consentito, motivo)` arriva al clic o allo scadere."""
         request = {"title": title, "detail": detail, "label": accept_label,
-                   "answer": answer, "timer": None, "code": code}
+                   "answer": answer, "timer": None, "code": code, "link": link}
         request["timer"] = GLib.timeout_add_seconds(
             timeout, lambda: self.expire(request))
         self.requests.append(request)
@@ -1505,7 +1540,46 @@ class Window(Gtk.ApplicationWindow):
         else:
             context.remove_class("comando")
         self.ask_allow.set_label(request["label"])
+        self.ask_auto.set_visible(request["link"] is not None)
+        self.ask_updating = True
+        self.ask_switch.set_active(bool(request["link"] and request["link"].auto))
+        self.ask_updating = False
         self.ask_revealer.set_reveal_child(True)
+
+    def on_ask_switch(self, switch, _property):
+        if self.ask_updating or not self.requests or self.requests[0]["link"] is None:
+            return
+        self.get_application().control.set_auto(self.requests[0]["link"], switch.get_active())
+
+    def on_ai_badge(self, button):
+        """Il menu della spia: per ogni AI collegata, la levetta e il pulsante per scollegarla."""
+        control = self.get_application().control
+        popover = Gtk.Popover.new(button)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_border_width(14)
+        for link in control.links:
+            if not link.allowed:
+                continue
+            name = Gtk.Label(xalign=0)
+            name.set_markup(f"<b>{GLib.markup_escape_text(link.name)}</b>")
+            box.pack_start(name, False, False, 0)
+            row = Gtk.Box(spacing=12)
+            row.pack_start(Gtk.Label(label=tr("Run commands without asking"), xalign=0),
+                           True, True, 0)
+            switch = Gtk.Switch()
+            switch.set_active(link.auto)
+            switch.connect("notify::active", lambda sw, _p, link=link:
+                           control.set_auto(link, sw.get_active()))
+            row.pack_start(switch, False, False, 0)
+            box.pack_start(row, False, False, 0)
+            leave = Gtk.Button(label=tr("Disconnect"))
+            leave.connect("clicked", lambda _b, link=link:
+                          (popover.popdown(), control.drop(link)))
+            box.pack_start(leave, False, False, 0)
+        popover.add(box)
+        box.show_all()
+        self.ai_popover = popover
+        popover.popup()
 
     def settle(self, request, allowed, reason=""):
         if self.cancel_request(request):
@@ -1850,6 +1924,7 @@ class Link:
         self.buffer = b""
         self.name = "AI"
         self.allowed = False
+        self.auto = False           # esegue i comandi senza chiedere (lo decide l'utente)
         self.asking = None          # (finestra, richiesta) in attesa di risposta
         sock.settimeout(2)
         self.watch = GLib.io_add_watch(
@@ -1962,6 +2037,10 @@ class Control:
     def names(self):
         return [link.name for link in self.links if link.allowed]
 
+    def set_auto(self, link, value):
+        link.auto = bool(value)
+        self.app.links_changed()
+
     # ---- a chi si riferisce una richiesta ------------------------------------------
 
     def window(self):
@@ -2052,7 +2131,7 @@ class Control:
             tr("An AI program wants to connect"),
             tr("{} will be able to read your tabs and write on the prompt. "
                "Every command it wants to run will ask you first.").format(link.name),
-            tr("Allow"), answered)
+            tr("Allow"), answered, link=link)
         link.asking = (window, request)
 
     def run(self, link, number, tab, message):
@@ -2088,8 +2167,10 @@ class Control:
                 return link.reply(number, False, error="Could not write to the tab.")
             run["timer"] = GLib.timeout_add_seconds(timeout, self.run_expired, run)
 
+        if link.auto and not RISKY.search(command):
+            return answered(True)       # l'utente ha scelto di non farsi chiedere
         request = window.ask(tr("{} wants to run this command").format(link.name),
-                             command, tr("Run"), answered, code=True)
+                             command, tr("Run"), answered, code=True, link=link)
         link.asking = (window, request)
 
     # ---- come finisce un comando lanciato da un'AI -------------------------------------
@@ -2195,12 +2276,22 @@ class App(Gtk.Application):
 
     def links_changed(self):
         """Mostra o nasconde, in ogni finestra, la spia dell'AI collegata."""
-        names = self.control.names() if self.control else []
+        links = [link for link in self.control.links if link.allowed] if self.control else []
+        names = ", ".join(link.name for link in links)
+        auto = any(link.auto for link in links)
         for window in self.get_windows():
             if isinstance(window, Window):
-                window.ai_badge.set_visible(bool(names))
-                window.ai_badge.set_tooltip_text(
-                    tr("AI connected: {} — click to disconnect").format(", ".join(names)))
+                badge = window.ai_badge
+                badge.set_visible(bool(links))
+                badge.set_label("AI ⚡" if auto else "AI")
+                context = badge.get_style_context()
+                if auto:
+                    context.add_class("automatica")
+                else:
+                    context.remove_class("automatica")
+                badge.set_tooltip_text(
+                    (tr("AI connected: {} — runs commands without asking") if auto
+                     else tr("AI connected: {}")).format(names))
 
     def register_tab(self):
         self.last_tab_id += 1
@@ -2286,7 +2377,7 @@ class App(Gtk.Application):
     def load_css(self, name):
         theme = THEMES.get(name, THEMES[DEFAULT_THEME])
         bg, fg, accent, panel = (theme[k] for k in ("bg", "fg", "accent", "panel"))
-        green, red = theme["palette"][2], theme["palette"][1]
+        green, red, amber = (theme["palette"][i] for i in (2, 1, 3))
         css = f"""
         @keyframes dissolvenza {{
             from {{ opacity: 0; }}
@@ -2329,6 +2420,10 @@ class App(Gtk.Application):
         headerbar.conchiglia button.collegata {{
             color: {green};
             font-weight: bold;
+        }}
+        headerbar.conchiglia button.collegata.automatica {{
+            color: {amber};
+            background: alpha({amber}, 0.14);
         }}
         .richiesta {{
             background-color: alpha({accent}, 0.16);
