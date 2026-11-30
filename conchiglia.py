@@ -23,7 +23,119 @@ import time
 import unicodedata
 
 NAME = "conchiglia"
-VERSION = "0.1"
+VERSION = "0.2"
+
+
+# --------------------------------------------------------------------------
+# Language: English, or Italian when the system language is Italian.
+# Set CONCHIGLIA_LANG=en (or it) to choose by hand.
+# --------------------------------------------------------------------------
+
+
+def detect_language():
+    for name in ("CONCHIGLIA_LANG", "LC_ALL", "LC_MESSAGES", "LANG"):
+        value = os.environ.get(name)
+        if value:
+            return re.split(r"[_.@-]", value, maxsplit=1)[0].lower()
+    return "en"
+
+
+LANG = detect_language()
+
+# English text -> Italian text. A missing entry simply stays in English.
+IT = {
+    'the command continues':
+        'il comando continua',
+    'end of line':
+        'fine riga',
+    'missing ))':
+        'manca ))',
+    'missing closing )':
+        'manca la parentesi )',
+    'missing closing }':
+        'manca la parentesi }',
+    'missing closing "':
+        'mancano le virgolette "',
+    "missing closing '":
+        "manca l'apice '",
+    'line ends with \\':
+        'riga interrotta da \\',
+    'unexpected `{}`':
+        'non mi aspettavo `{}`',
+    'missing file name after {}':
+        'manca il file dopo {}',
+    '… and {} more':
+        '… e altri {}',
+    '(command chain)':
+        '(catena di comandi)',
+    'stopped':
+        'sospeso',
+    'done':
+        'finito',
+    'running':
+        'in corso',
+    '{} is an alias for: {}':
+        '{} è un alias di: {}',
+    '{} is a {} builtin':
+        '{} è un comando interno di {}',
+    '{} is {}':
+        '{} è {}',
+    'type: {}: not found':
+        'type: {}: non trovato',
+    'command':
+        'comando',
+    '--option':
+        '--opzione',
+    'text':
+        'testo',
+    'suggestion':
+        'suggerimento',
+    'theme: {}: no such theme (choose from: {})':
+        'tema: {}: non esiste (scegli tra: {})',
+    'invalid expression: {}':
+        'espressione non valida: {}',
+    'incomplete command: {}':
+        'comando incompleto: {}',
+    'syntax error: {}':
+        'errore di sintassi: {}',
+    '{}: ambiguous redirect':
+        '{}: redirezione ambigua',
+    'command not found: {}':
+        'comando non trovato: {}',
+    'terminated by {}':
+        'terminato da {}',
+    'cd: too many arguments':
+        'cd: troppi argomenti',
+    'cd: no previous directory':
+        'cd: nessuna cartella precedente',
+    'exit: a number is required':
+        'exit: serve un numero',
+    'export: invalid name: {}':
+        'export: nome non valido: {}',
+    'alias: {}: not found':
+        'alias: {}: non esiste',
+    'unalias: {}: not found':
+        'unalias: {}: non esiste',
+    'history: a number is required':
+        'history: serve un numero',
+    '{}: only available in the interactive shell':
+        '{}: disponibile solo nella shell interattiva',
+    '{}: no jobs':
+        '{}: nessun job',
+    '{}: {}: no such job':
+        '{}: {}: job inesistente',
+    'source: a file name is required':
+        'source: serve il nome di un file',
+    '-c: a command is required':
+        '-c: serve un comando',
+    'type {}help{} to see what it can do':
+        'scrivi {}aiuto{} per vedere cosa sa fare',
+}
+
+
+def tr(text):
+    """The message in the user's language."""
+    return IT.get(text, text) if LANG == "it" else text
 
 RESET = "\x1b[0m"
 BOLD = "\x1b[1m"
@@ -213,7 +325,7 @@ def _parse_dollar(text, i, tolerant):
         j = _find_close(text, i + 2)
         if j < 0:
             if not tolerant:
-                raise Incomplete("manca ))")
+                raise Incomplete(tr("missing ))"))
             return ("arith", text[i + 3:]), n
         if text[j - 1] == ")":
             return ("arith", text[i + 3:j - 1]), j + 1
@@ -221,14 +333,14 @@ def _parse_dollar(text, i, tolerant):
         j = _find_close(text, i + 2)
         if j < 0:
             if not tolerant:
-                raise Incomplete("manca la parentesi )")
+                raise Incomplete(tr("missing closing )"))
             return ("sub", text[i + 2:]), n
         return ("sub", text[i + 2:j]), j + 1
     if c == "{":
         j = text.find("}", i + 2)
         if j < 0:
             if not tolerant:
-                raise Incomplete("manca la parentesi }")
+                raise Incomplete(tr("missing closing }"))
             return ("var", text[i + 2:]), n
         return ("var", text[i + 2:j]), j + 1
     if c in "?$@*#" or c.isdigit():
@@ -305,7 +417,7 @@ def tokenize(text, tolerant=False):
             j = text.find("'", i + 1)
             if j < 0:
                 if not tolerant:
-                    raise Incomplete("manca l'apice '")
+                    raise Incomplete(tr("missing closing '"))
                 val, end = text[i + 1:], n
             else:
                 val, end = text[i + 1:j], j + 1
@@ -346,12 +458,12 @@ def tokenize(text, tolerant=False):
             if seg < i:
                 w.segs.append(("str", seg, i))
             if not closed and not tolerant:
-                raise Incomplete('mancano le virgolette "')
+                raise Incomplete(tr('missing closing "'))
             continue
         if c == "\\":
             if i + 1 >= n:
                 if not tolerant:
-                    raise Incomplete("riga interrotta da \\")
+                    raise Incomplete(tr("line ends with \\"))
                 word()
                 i += 1
                 continue
@@ -472,7 +584,7 @@ def parse(toks):
         while i < n and toks[i].kind == "op" and toks[i].nl:
             i += 1
         if i >= n:
-            raise Incomplete("il comando continua")
+            raise Incomplete(tr("the command continues"))
 
     def command():
         nonlocal i
@@ -487,7 +599,7 @@ def parse(toks):
                     i += 1
                     continue
                 if i + 1 >= n or toks[i + 1].kind != "word":
-                    raise ShellSyntaxError(f"manca il file dopo {t.text}")
+                    raise ShellSyntaxError(tr("missing file name after {}").format(t.text))
                 cmd.redirs.append((t.text, toks[i + 1]))
                 i += 2
                 continue
@@ -497,8 +609,8 @@ def parse(toks):
                 cmd.words.append(t)
             i += 1
         if cmd.empty():
-            what = toks[i].text if i < n else "fine riga"
-            raise ShellSyntaxError(f"non mi aspettavo `{what}`")
+            what = toks[i].text if i < n else tr("end of line")
+            raise ShellSyntaxError(tr("unexpected `{}`").format(what))
         return cmd
 
     def pipeline():
@@ -527,7 +639,7 @@ def parse(toks):
         elif is_op(i, ";"):
             i += 1
         elif i < n:
-            raise ShellSyntaxError(f"non mi aspettavo `{toks[i].text}`")
+            raise ShellSyntaxError(tr("unexpected `{}`").format(toks[i].text))
         entries.append((chain, background))
     return entries
 
@@ -867,7 +979,8 @@ class Editor:
                     cells.append(colored + " " * (width - text_width(plain)))
             lines.append("".join(cells).rstrip())
         if len(items) > limit:
-            lines.append(f"{self.sh.style.dim}… e altri {len(items) - limit}{RESET}")
+            lines.append(self.sh.style.dim
+                         + tr("… and {} more").format(len(items) - limit) + RESET)
         self._write("\r\n".join(lines) + "\r\n")
         self.cur_row = 0
 
@@ -1143,6 +1256,42 @@ class Job:
 
 
 HELP = """\
+{title}  version {version}
+
+{h}Keys{r}
+  Tab              complete commands, files, directories and $VARIABLES
+  →  or End        accept the grey suggestion (Ctrl-→ one word only)
+  ↑ ↓              history; if you already typed something, search for it
+  Ctrl-A  Ctrl-E   start and end of line
+  Ctrl-W  Ctrl-U   delete the word, or everything before the cursor
+  Ctrl-K  Ctrl-Y   cut to the end of the line, paste what was cut
+  Ctrl-L           clear the screen
+  Ctrl-C           cancel the line       Ctrl-D   quit
+  Ctrl-Z           suspend the running program (then fg or bg)
+
+{h}Syntax{r}
+  cmd | cmd        pipe                  cmd > file   >> file   < file   2> file
+  a && b   a || b  on success / on failure            cmd &   in background
+  $NAME  ${{NAME}}   variables             $(cmd)       output of a command
+  $((2 + 3 * 4))   integer arithmetic
+  NAME=value       set a variable        *.txt  **/*.py  ~   wildcards
+  'text'  "text $NAME"                   # comment
+  A directory name on its own enters it.
+
+{h}Builtins{r}
+  cd [dir | -]           alias [name=value]      unalias name
+  export NAME=value      unset NAME              type name
+  history [n | -c]       jobs   fg [n]   bg [n]  source file
+  theme [name]           help                    exit [code]
+
+{h}Files{r}
+  {rc}
+      commands run at every start (aliases, variables, theme)
+  {hist}
+      history
+"""
+
+HELP_IT = """\
 {title}  versione {version}
 
 {h}Tasti{r}
@@ -1263,7 +1412,7 @@ class Shell:
             expr = re.sub(r"(?<!/)/(?!/)", "//", expr)
             return str(int(eval(expr, {"__builtins__": {}}, {})))
         except Exception:
-            self.err(f"espressione non valida: {expr.strip()}")
+            self.err(tr("invalid expression: {}").format(expr.strip()))
             return "0"
 
     @staticmethod
@@ -1499,10 +1648,10 @@ class Shell:
                 for chain, background in parse(expand_aliases(part, self.aliases)):
                     self.run_chain(chain, background)
         except Incomplete as e:
-            self.err(f"comando incompleto: {e}")
+            self.err(tr("incomplete command: {}").format(e))
             self.status = 2
         except ShellSyntaxError as e:
-            self.err(f"errore di sintassi: {e}")
+            self.err(tr("syntax error: {}").format(e))
             self.status = 2
         except KeyboardInterrupt:
             sys.stderr.write("\n")
@@ -1556,7 +1705,7 @@ class Shell:
                 except OSError:
                     pass
             self._add_background(Job(pid if self.job_control else 0, [pid],
-                                     "(catena di comandi)"))
+                                     tr("(command chain)")))
             self.status = 0
             return
         for op, pipeline in chain:
@@ -1580,7 +1729,7 @@ class Shell:
                     continue
                 fields = self.expand_word(target)
                 if len(fields) != 1:
-                    self.err(f"{target.text}: redirezione ambigua")
+                    self.err(tr("{}: ambiguous redirect").format(target.text))
                     return 1
                 redirs.append((op, fields[0]))
             stages.append((argv, assigns, redirs))
@@ -1600,7 +1749,7 @@ class Shell:
             if self.which(argv[0]) is None:
                 if len(argv) == 1 and not redirs and os.path.isdir(argv[0]):
                     return self.b_cd([argv[0]])
-                self.err(f"comando non trovato: {argv[0]}")
+                self.err(tr("command not found: {}").format(argv[0]))
                 return 127
         text = " | ".join(" ".join(s[0]) for s in stages)
         return self.launch(stages, background, text)
@@ -1731,7 +1880,7 @@ class Shell:
             else:
                 path = self.which(argv[0])
                 if path is None:
-                    self.err(f"comando non trovato: {argv[0]}")
+                    self.err(tr("command not found: {}").format(argv[0]))
                     code = 127
                 else:
                     try:
@@ -1806,7 +1955,7 @@ class Shell:
             if job not in self.jobs:
                 job.id = max((j.id for j in self.jobs), default=0) + 1
                 self.jobs.append(job)
-            sys.stderr.write(f"\n{self.style.dim}[{job.id}] sospeso  "
+            sys.stderr.write(f"\n{self.style.dim}[{job.id}] {tr('stopped')}  "
                              f"{job.text}{RESET}\n")
             return 128 + signal.SIGTSTP
         if job in self.jobs:
@@ -1820,7 +1969,7 @@ class Shell:
                 signame = signal.Signals(sig).name
             except ValueError:
                 signame = f"segnale {sig}"
-            self.err(f"terminato da {signame}")
+            self.err(tr("terminated by {}").format(signame))
         return status
 
     def reap(self):
@@ -1844,20 +1993,20 @@ class Shell:
             if not job.pids:
                 self.jobs.remove(job)
                 if self.interactive:
-                    sys.stderr.write(f"{self.style.dim}[{job.id}] finito  "
+                    sys.stderr.write(f"{self.style.dim}[{job.id}] {tr('done')}  "
                                      f"{job.text}{RESET}\n")
 
     # --- comandi interni ---
 
     def b_cd(self, args):
         if len(args) > 1:
-            self.err("cd: troppi argomenti")
+            self.err(tr("cd: too many arguments"))
             return 1
         target = args[0] if args else os.path.expanduser("~")
         if target == "-":
             target = os.environ.get("OLDPWD", "")
             if not target:
-                self.err("cd: nessuna cartella precedente")
+                self.err(tr("cd: no previous directory"))
                 return 1
             print(target)
         try:
@@ -1879,7 +2028,7 @@ class Shell:
             try:
                 code = int(args[0])
             except ValueError:
-                self.err("exit: serve un numero")
+                self.err(tr("exit: a number is required"))
                 code = 2
         raise ExitShell(code)
 
@@ -1891,7 +2040,7 @@ class Shell:
         for a in args:
             name, eq, value = a.partition("=")
             if not NAME_RE.fullmatch(name):
-                self.err(f"export: nome non valido: {name}")
+                self.err(tr("export: invalid name: {}").format(name))
                 return 1
             if eq:
                 os.environ[name] = value
@@ -1917,7 +2066,7 @@ class Shell:
             elif name in self.aliases:
                 print(f"alias {name}={escape(self.aliases[name])}")
             else:
-                self.err(f"alias: {name}: non esiste")
+                self.err(tr("alias: {}: not found").format(name))
                 code = 1
         return code
 
@@ -1925,7 +2074,7 @@ class Shell:
         code = 0
         for a in args:
             if self.aliases.pop(a, None) is None:
-                self.err(f"unalias: {a}: non esiste")
+                self.err(tr("unalias: {}: not found").format(a))
                 code = 1
         return code
 
@@ -1939,7 +2088,7 @@ class Shell:
             try:
                 first = max(0, len(items) - int(args[0]))
             except ValueError:
-                self.err("history: serve un numero")
+                self.err(tr("history: a number is required"))
                 return 1
         for k in range(first, len(items)):
             print(f"{k + 1:5}  {items[k]}")
@@ -1947,10 +2096,10 @@ class Shell:
 
     def _pick_job(self, args, what):
         if not self.job_control:
-            self.err(f"{what}: disponibile solo nella shell interattiva")
+            self.err(tr("{}: only available in the interactive shell").format(what))
             return None
         if not self.jobs:
-            self.err(f"{what}: nessun job")
+            self.err(tr("{}: no jobs").format(what))
             return None
         if not args:
             return self.jobs[-1]
@@ -1961,13 +2110,13 @@ class Shell:
         for job in self.jobs:
             if job.id == wanted:
                 return job
-        self.err(f"{what}: {args[0]}: job inesistente")
+        self.err(tr("{}: {}: no such job").format(what, args[0]))
         return None
 
     def b_jobs(self, args):
         self.reap()
         for job in self.jobs:
-            state = "sospeso" if job.stopped else "in corso"
+            state = tr("stopped") if job.stopped else tr("running")
             print(f"[{job.id}] {state:9} {job.text}")
         return 0
 
@@ -2000,7 +2149,7 @@ class Shell:
 
     def b_source(self, args):
         if not args:
-            self.err("source: serve il nome di un file")
+            self.err(tr("source: a file name is required"))
             return 1
         try:
             with open(args[0], encoding="utf-8", errors="replace") as f:
@@ -2021,13 +2170,13 @@ class Shell:
         code = 0
         for a in args:
             if a in self.aliases:
-                print(f"{a} è un alias di: {self.aliases[a]}")
+                print(tr("{} is an alias for: {}").format(a, self.aliases[a]))
             elif a in self.builtins:
-                print(f"{a} è un comando interno di {NAME}")
+                print(tr("{} is a {} builtin").format(a, NAME))
             elif self.which(a):
-                print(f"{a} è {self.which(a)}")
+                print(tr("{} is {}").format(a, self.which(a)))
             else:
-                self.err(f"type: {a}: non trovato")
+                self.err(tr("type: {}: not found").format(a))
                 code = 1
         return code
 
@@ -2037,13 +2186,13 @@ class Shell:
                 s = Style(name)
                 here = "●" if name == self.style.name else " "
                 print(f" {here} {s.path_b}{name:<10}{RESET} {s.ok}❯{RESET} "
-                      f"{s.cmd}comando{RESET} {s.opt}--opzione{RESET} "
-                      f"{s.str}\"testo\"{RESET} {s.var}$VAR{RESET} "
-                      f"{s.op}|{RESET} {s.ghost}suggerimento{RESET}")
+                      f"{s.cmd}{tr('command')}{RESET} {s.opt}{tr('--option')}{RESET} "
+                      f"{s.str}\"{tr('text')}\"{RESET} {s.var}$VAR{RESET} "
+                      f"{s.op}|{RESET} {s.ghost}{tr('suggestion')}{RESET}")
             return 0
         if args[0] not in THEMES:
-            self.err(f"tema: {args[0]}: non esiste (scegli tra: "
-                     f"{', '.join(THEMES)})")
+            self.err(tr("theme: {}: no such theme (choose from: {})").format(
+                args[0], ", ".join(THEMES)))
             return 1
         self.style.use(args[0])
         try:
@@ -2057,7 +2206,7 @@ class Shell:
 
     def b_help(self, args):
         st = self.style
-        print(HELP.format(
+        print((HELP_IT if LANG == "it" else HELP).format(
             title=st.gradient(NAME), version=VERSION, h=st.path_b, r=RESET,
             rc=os.path.join(config_dir(), "rc"),
             hist=os.path.join(data_dir(), "history")), end="")
@@ -2113,8 +2262,8 @@ class Shell:
         self._load_rc()
         st = self.style
         out = sys.stdout
-        out.write(f"🐚 {st.gradient(NAME)} {st.dim}{VERSION} · scrivi "
-                  f"{RESET}aiuto{st.dim} per vedere cosa sa fare{RESET}\n")
+        hint = tr("type {}help{} to see what it can do").format(RESET, st.dim)
+        out.write(f"🐚 {st.gradient(NAME)} {st.dim}{VERSION} · {hint}{RESET}\n")
         show_header = True
         while True:
             self.reap()
@@ -2185,7 +2334,7 @@ def main(argv):
             print(f"{NAME} {VERSION}")
         elif argv and argv[0] == "-c":
             if len(argv) < 2:
-                sh.err("-c: serve un comando")
+                sh.err(tr("-c: a command is required"))
                 return 2
             sh.args = argv[2:]
             sh.run_script(argv[1])

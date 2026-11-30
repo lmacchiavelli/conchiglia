@@ -25,6 +25,212 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Vte", "2.91")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, Vte  # noqa: E402
 
+# --------------------------------------------------------------------------
+# Language: English, or Italian when the system language is Italian.
+# Set CONCHIGLIA_LANG=en (or it) to choose by hand.
+# --------------------------------------------------------------------------
+
+
+def detect_language():
+    for name in ("CONCHIGLIA_LANG", "LC_ALL", "LC_MESSAGES", "LANG"):
+        value = os.environ.get(name)
+        if value:
+            return re.split(r"[_.@-]", value, maxsplit=1)[0].lower()
+    return "en"
+
+
+LANG = detect_language()
+
+# English text -> Italian text. A missing entry simply stays in English.
+IT = {
+    "Error {}: {}":
+        "Errore {}: {}",
+    "Cannot connect: {}":
+        "Non riesco a collegarmi: {}",
+    "Commands appear here\nas you run them.":
+        "Qui compaiono i comandi\nman mano che li esegui.",
+    "No favourites yet.\nType one below, or press\nthe star next to a command.":
+        "Nessun preferito.\nScrivine uno qui sotto, oppure\npremi la stella accanto a un comando.",
+    "Say in your own words what you want to do:\nthe AI suggests the command, you decide.\n\nYou need a key from a provider of your choice:\npress the gear below.":
+        "Chiedi con parole tue che cosa vuoi fare:\nl'AI propone il comando, tu decidi se usarlo.\n\nServe una chiave di un fornitore a scelta:\npremi l'ingranaggio qui sotto.",
+    "exit {}":
+        "uscita {}",
+    "Unexpected error: {}":
+        "Errore inatteso: {}",
+    "Cannot find the «conchiglia» command.\r\nIt should be in ~/.local/bin/conchiglia.\r\n":
+        "Non trovo il comando «conchiglia».\r\nDovrebbe stare in ~/.local/bin/conchiglia.\r\n",
+    "Cannot start the shell: {}":
+        "Non riesco ad avviare la shell: {}",
+    "The key stays on this computer, in the file ~/.config/conchiglia/ai.json that only you can read. Only the question you type is sent to the AI: no history, no file names. Suggested commands never run by themselves.":
+        "La chiave resta su questo computer, nel file ~/.config/conchiglia/ai.json che puoi leggere solo tu. All'AI viene mandata soltanto la domanda che scrivi: né la cronologia, né i nomi dei tuoi file. I comandi proposti non partono mai da soli.",
+    "If you leave it empty, the variable {} is used: it is already set.":
+        "Se la lasci vuota uso la variabile {}, che è già impostata.",
+    "Paste the key here, or leave it empty and set the variable {}.":
+        "Incolla qui la chiave, oppure lasciala vuota e imposta la variabile {}.",
+    "The key works: {} models available.":
+        "La chiave funziona: {} modelli disponibili.",
+    "help":
+        "aiuto",
+    "theme":
+        "tema",
+    "theme mare":
+        "tema mare",
+    "theme tramonto":
+        "tema tramonto",
+    "theme bosco":
+        "tema bosco",
+    "everything the shell can do":
+        "tutto quello che la shell sa fare",
+    "show the colour themes":
+        "mostra i temi di colore",
+    "the blue theme":
+        "il tema azzurro",
+    "the orange and pink theme":
+        "il tema arancio e rosa",
+    "the green theme":
+        "il tema verde",
+    "enter a directory":
+        "entra in una cartella",
+    "go up one directory":
+        "sale di una cartella",
+    "list files with details":
+        "elenco dei file con i dettagli",
+    "list files, hidden ones too":
+        "elenco con anche i file nascosti",
+    "the command history":
+        "la cronologia dei comandi",
+    "commands running in the background":
+        "i comandi in sottofondo",
+    "bring a suspended command back to the foreground":
+        "riporta in primo piano un comando sospeso",
+    "let a suspended command continue in the background":
+        "fa proseguire in sottofondo un comando sospeso",
+    "give a command a short name: alias name='command'":
+        "dà un nome corto a un comando: alias nome='comando'",
+    "set a variable: export NAME=value":
+        "imposta una variabile: export NOME=valore",
+    "say what a command is":
+        "dice che cos'è un comando",
+    "close the tab":
+        "chiude la scheda",
+    "Ollama (on your computer, no key)":
+        "Ollama (sul tuo computer, senza chiave)",
+    "Other (OpenAI-compatible)":
+        "Altro (compatibile OpenAI)",
+    "The service address must start with https://":
+        "L'indirizzo del servizio deve cominciare con https://",
+    "Over http:// the key would travel unprotected: use https://":
+        "Con http:// la chiave viaggerebbe in chiaro: usa https://",
+    "invalid key":
+        "chiave non valida",
+    "key without permission":
+        "chiave senza permesso",
+    "address or model not found":
+        "indirizzo o modello non trovato",
+    "too many requests, or out of credit":
+        "troppe richieste o credito finito",
+    "the service has a problem":
+        "il servizio ha un problema",
+    "request rejected":
+        "richiesta rifiutata",
+    "The service did not answer in time":
+        "Il servizio non ha risposto in tempo",
+    "The service answered in a way I cannot read":
+        "Il servizio ha risposto in un modo che non capisco",
+    "The model declined to answer this request":
+        "Il modello ha preferito non rispondere a questa richiesta",
+    "Run now":
+        "Esegui subito",
+    "Remove from favourites":
+        "Togli dai preferiti",
+    "Add to favourites":
+        "Aggiungi ai preferiti",
+    "asking…":
+        "sto chiedendo…",
+    "Search commands…":
+        "Cerca un comando…",
+    "Recent":
+        "Recenti",
+    "Favourites":
+        "Preferiti",
+    "Add a command and press Enter":
+        "Aggiungi un comando e premi Invio",
+    "Ask the AI for a command…":
+        "Chiedi un comando all'AI…",
+    "AI provider and key":
+        "Fornitore e chiave dell'AI",
+    "Click writes the command on the prompt · ▶ runs it":
+        "Un clic scrive il comando nella riga · ▶ lo esegue",
+    "No answer.":
+        "Nessuna risposta.",
+    "Close tab (Ctrl+Shift+W)":
+        "Chiudi la scheda (Ctrl+Maiusc+W)",
+    "unknown error":
+        "errore sconosciuto",
+    "New tab (Ctrl+Shift+T)":
+        "Nuova scheda (Ctrl+Maiusc+T)",
+    "Command panel (F9)":
+        "Pannello dei comandi (F9)",
+    "A command is still running in this tab":
+        "In questa scheda c'è un comando ancora in esecuzione",
+    "Closing the tab will stop it.":
+        "Chiudendo la scheda il comando viene interrotto.",
+    "Cancel":
+        "Annulla",
+    "Close anyway":
+        "Chiudi lo stesso",
+    "A command is still running":
+        "C'è un comando ancora in esecuzione",
+    "Closing the window will stop it.":
+        "Chiudendo la finestra il comando viene interrotto.",
+    "Copy":
+        "Copia",
+    "Paste":
+        "Incolla",
+    "New tab":
+        "Nuova scheda",
+    "New window":
+        "Nuova finestra",
+    "Hide commands":
+        "Nascondi i comandi",
+    "Show commands":
+        "Mostra i comandi",
+    "AI helper":
+        "Assistente AI",
+    "Save":
+        "Salva",
+    "Provider":
+        "Fornitore",
+    "Address":
+        "Indirizzo",
+    "Show or hide the key":
+        "Mostra o nascondi la chiave",
+    "Key":
+        "Chiave",
+    "model name":
+        "nome del modello",
+    "List":
+        "Elenco",
+    "Ask the provider for its models: this also checks the key":
+        "Chiede al fornitore l'elenco dei modelli: serve anche a provare la chiave",
+    "Model":
+        "Modello",
+    "For services on your own computer the key can stay empty.":
+        "Per i servizi sul tuo computer la chiave può restare vuota.",
+    "Asking for the list of models…":
+        "Chiedo l'elenco dei modelli…",
+    "The list of models is empty.":
+        "Nessun modello in elenco.",
+    "Cannot save the AI settings":
+        "Non riesco a salvare le impostazioni dell'AI",
+}
+
+
+def tr(text):
+    """The text in the user's language."""
+    return IT.get(text, text) if LANG == "it" else text
+
+
 APP_ID = "io.github.lmacchiavelli.Conchiglia"
 TITLE = "Conchiglia"
 DEFAULT_THEME = "mare"
@@ -62,23 +268,23 @@ THEMES = {
 
 # I comandi propri della shell, con una riga di spiegazione ciascuno.
 GUIDE = (
-    ("aiuto", "tutto quello che la shell sa fare"),
-    ("tema", "mostra i temi di colore"),
-    ("tema mare", "il tema azzurro"),
-    ("tema tramonto", "il tema arancio e rosa"),
-    ("tema bosco", "il tema verde"),
-    ("cd ", "entra in una cartella"),
-    ("..", "sale di una cartella"),
-    ("ll", "elenco dei file con i dettagli"),
-    ("la", "elenco con anche i file nascosti"),
-    ("history", "la cronologia dei comandi"),
-    ("jobs", "i comandi in sottofondo"),
-    ("fg", "riporta in primo piano un comando sospeso"),
-    ("bg", "fa proseguire in sottofondo un comando sospeso"),
-    ("alias ", "dà un nome corto a un comando: alias nome='comando'"),
-    ("export ", "imposta una variabile: export NOME=valore"),
-    ("type ", "dice che cos'è un comando"),
-    ("exit", "chiude la scheda"),
+    (tr("help"), tr("everything the shell can do")),
+    (tr("theme"), tr("show the colour themes")),
+    (tr("theme mare"), tr("the blue theme")),
+    (tr("theme tramonto"), tr("the orange and pink theme")),
+    (tr("theme bosco"), tr("the green theme")),
+    ("cd ", tr("enter a directory")),
+    ("..", tr("go up one directory")),
+    ("ll", tr("list files with details")),
+    ("la", tr("list files, hidden ones too")),
+    ("history", tr("the command history")),
+    ("jobs", tr("commands running in the background")),
+    ("fg", tr("bring a suspended command back to the foreground")),
+    ("bg", tr("let a suspended command continue in the background")),
+    ("alias ", tr("give a command a short name: alias name='command'")),
+    ("export ", tr("set a variable: export NAME=value")),
+    ("type ", tr("say what a command is")),
+    ("exit", tr("close the tab")),
 )
 
 URL_PATTERN = r"(?:https?|ftp)://[^\s\"'<>()\[\]{}]+[^\s\"'<>()\[\]{}.,;:!?]"
@@ -204,7 +410,8 @@ def terminal_font():
 
 def format_duration(seconds):
     if seconds < 60:
-        return f"{seconds:.1f}".replace(".", ",") + " s"
+        text = f"{seconds:.1f}"
+        return (text.replace(".", ",") if LANG == "it" else text) + " s"
     minutes, rest = divmod(int(seconds), 60)
     if minutes < 60:
         return f"{minutes} min {rest} s"
@@ -257,9 +464,9 @@ PROVIDERS = (
      "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY", ""),
     ("xai", "xAI", "openai",
      "https://api.x.ai/v1", "XAI_API_KEY", ""),
-    ("ollama", "Ollama (sul tuo computer, senza chiave)", "openai",
+    ("ollama", tr("Ollama (on your computer, no key)"), "openai",
      "http://localhost:11434/v1", "", ""),
-    ("custom", "Altro (compatibile OpenAI)", "openai", "", "", ""),
+    ("custom", tr("Other (OpenAI-compatible)"), "openai", "", "", ""),
 )
 ANTHROPIC_VERSION = "2026-10-21"
 
@@ -335,10 +542,10 @@ def ai_base(config):
         base = base[:-3]
     parts = urllib.parse.urlsplit(base)
     if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise AIError("L'indirizzo del servizio deve cominciare con https://")
+        raise AIError(tr("The service address must start with https://"))
     local = parts.hostname in ("localhost", "127.0.0.1", "::1")
     if parts.scheme == "http" and not local and ai_key(config):
-        raise AIError("Con http:// la chiave viaggerebbe in chiaro: usa https://")
+        raise AIError(tr("Over http:// the key would travel unprotected: use https://"))
     return kind, base
 
 
@@ -365,19 +572,19 @@ def http_json(url, headers, payload=None, timeout=60):
             detail = inner.get("message", "") if isinstance(inner, dict) else str(inner or "")
         except (ValueError, OSError):
             pass
-        meaning = {401: "chiave non valida", 403: "chiave senza permesso",
-                   404: "indirizzo o modello non trovato",
-                   429: "troppe richieste o credito finito"}.get(error.code)
+        meaning = {401: tr("invalid key"), 403: tr("key without permission"),
+                   404: tr("address or model not found"),
+                   429: tr("too many requests, or out of credit")}.get(error.code)
         if meaning is None:
-            meaning = "il servizio ha un problema" if error.code >= 500 else "richiesta rifiutata"
-        text = f"Errore {error.code}: {meaning}"
+            meaning = tr("the service has a problem") if error.code >= 500 else tr("request rejected")
+        text = tr("Error {}: {}").format(error.code, meaning)
         raise AIError(f"{text} — {detail[:300]}" if detail else text) from None
     except urllib.error.URLError as error:
-        raise AIError(f"Non riesco a collegarmi: {error.reason}") from None
+        raise AIError(tr("Cannot connect: {}").format(error.reason)) from None
     except (TimeoutError, socket.timeout):
-        raise AIError("Il servizio non ha risposto in tempo") from None
+        raise AIError(tr("The service did not answer in time")) from None
     except ValueError:
-        raise AIError("Il servizio ha risposto in un modo che non capisco") from None
+        raise AIError(tr("The service answered in a way I cannot read")) from None
 
 
 def ai_models(config):
@@ -403,7 +610,7 @@ def ai_ask(config, question):
             "messages": [{"role": "user", "content": question}],
         }, timeout=180)
         if data.get("stop_reason") == "refusal":
-            raise AIError("Il modello ha preferito non rispondere a questa richiesta")
+            raise AIError(tr("The model declined to answer this request"))
         return "".join(block.get("text", "") for block in data.get("content") or []
                        if isinstance(block, dict) and block.get("type") == "text")
     data = http_json(base + "/chat/completions", headers, {
@@ -414,7 +621,7 @@ def ai_ask(config, question):
     try:
         content = data["choices"][0]["message"].get("content") or ""
     except (KeyError, IndexError, TypeError, AttributeError):
-        raise AIError("Il servizio ha risposto in un modo che non capisco") from None
+        raise AIError(tr("The service answered in a way I cannot read")) from None
     if isinstance(content, list):
         content = "".join(part.get("text", "") for part in content
                           if isinstance(part, dict))
@@ -509,7 +716,7 @@ class CommandRow(Gtk.ListBoxRow):
             self.update_star()
         else:
             self.star = None
-        run = icon_button("media-playback-start-symbolic", "Esegui subito")
+        run = icon_button("media-playback-start-symbolic", tr("Run now"))
         run.connect("clicked", lambda *_: panel.owner.run_command(command))
         actions.pack_start(run, False, False, 0)
         self.box.pack_start(actions, False, False, 0)
@@ -522,8 +729,8 @@ class CommandRow(Gtk.ListBoxRow):
         self.star.set_image(Gtk.Image.new_from_icon_name(
             "starred-symbolic" if favorite else "non-starred-symbolic",
             Gtk.IconSize.BUTTON))
-        self.star.set_tooltip_text("Togli dai preferiti" if favorite
-                                   else "Aggiungi ai preferiti")
+        self.star.set_tooltip_text(tr("Remove from favourites") if favorite
+                                   else tr("Add to favourites"))
 
     def set_state(self, name, note=None, tooltip=None):
         if name == "run":
@@ -587,7 +794,7 @@ class QuestionRow(Gtk.ListBoxRow):
         label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
         label.get_style_context().add_class("domanda")
         texts.pack_start(label, False, False, 0)
-        self.note = Gtk.Label(label="sto chiedendo…", xalign=0)
+        self.note = Gtk.Label(label=tr("asking…"), xalign=0)
         self.note.set_line_wrap(True)
         self.note.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
         self.note.set_selectable(True)
@@ -626,7 +833,7 @@ class Panel(Gtk.Box):
         self.get_style_context().add_class("pannello")
 
         self.search = Gtk.SearchEntry()
-        self.search.set_placeholder_text("Cerca un comando…")
+        self.search.set_placeholder_text(tr("Search commands…"))
         self.search.set_margin_top(10)
         self.search.set_margin_start(10)
         self.search.set_margin_end(10)
@@ -648,16 +855,15 @@ class Panel(Gtk.Box):
         self.pack_start(self.stack, True, True, 0)
 
         self.recent = self.make_list(
-            "Qui compaiono i comandi\nman mano che li esegui.")
-        self.stack.add_titled(self.scrolled(self.recent), "recenti", "Recenti")
+            tr("Commands appear here\nas you run them."))
+        self.stack.add_titled(self.scrolled(self.recent), "recenti", tr("Recent"))
 
         self.favorites = self.make_list(
-            "Nessun preferito.\nScrivine uno qui sotto, oppure\n"
-            "premi la stella accanto a un comando.")
+            tr("No favourites yet.\nType one below, or press\nthe star next to a command."))
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         page.pack_start(self.scrolled(self.favorites), True, True, 0)
         self.new_favorite = Gtk.Entry()
-        self.new_favorite.set_placeholder_text("Aggiungi un comando e premi Invio")
+        self.new_favorite.set_placeholder_text(tr("Add a command and press Enter"))
         self.new_favorite.set_icon_from_icon_name(
             Gtk.EntryIconPosition.SECONDARY, "list-add-symbolic")
         self.new_favorite.set_margin_top(6)
@@ -667,16 +873,13 @@ class Panel(Gtk.Box):
         self.new_favorite.connect("activate", self.on_new_favorite)
         self.new_favorite.connect("icon-press", self.on_new_favorite)
         page.pack_start(self.new_favorite, False, False, 0)
-        self.stack.add_titled(page, "preferiti", "Preferiti")
+        self.stack.add_titled(page, "preferiti", tr("Favourites"))
 
         self.guide = self.make_list("")
         self.stack.add_titled(self.scrolled(self.guide), "shell", "Shell")
 
         self.ai_list = self.make_list(
-            "Chiedi con parole tue che cosa vuoi fare:\n"
-            "l'AI propone il comando, tu decidi se usarlo.\n\n"
-            "Serve una chiave di un fornitore a scelta:\n"
-            "premi l'ingranaggio qui sotto.")
+            tr("Say in your own words what you want to do:\nthe AI suggests the command, you decide.\n\nYou need a key from a provider of your choice:\npress the gear below."))
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         page.pack_start(self.scrolled(self.ai_list), True, True, 0)
         ask = Gtk.Box(spacing=4)
@@ -685,10 +888,10 @@ class Panel(Gtk.Box):
         ask.set_margin_start(10)
         ask.set_margin_end(6)
         self.ai_entry = Gtk.Entry()
-        self.ai_entry.set_placeholder_text("Chiedi un comando all'AI…")
+        self.ai_entry.set_placeholder_text(tr("Ask the AI for a command…"))
         self.ai_entry.connect("activate", self.on_ai_ask)
         ask.pack_start(self.ai_entry, True, True, 0)
-        settings = icon_button("emblem-system-symbolic", "Fornitore e chiave dell'AI")
+        settings = icon_button("emblem-system-symbolic", tr("AI provider and key"))
         settings.connect("clicked", lambda *_: self.app.open_ai_settings(window))
         ask.pack_start(settings, False, False, 0)
         page.pack_start(ask, False, False, 0)
@@ -696,7 +899,7 @@ class Panel(Gtk.Box):
         self.guide_shown = False
         self.stack.connect("notify::visible-child-name", self.on_page)
 
-        hint = Gtk.Label(label="Un clic scrive il comando nella riga · ▶ lo esegue")
+        hint = Gtk.Label(label=tr("Click writes the command on the prompt · ▶ runs it"))
         hint.get_style_context().add_class("nota")
         hint.set_margin_bottom(8)
         hint.set_line_wrap(True)
@@ -796,8 +999,8 @@ class Panel(Gtk.Box):
         if status == 0:
             row.set_state("ok", note, row.command.strip())
         else:
-            text = f"uscita {status}" + (f" · {note}" if note else "")
-            row.set_state("bad", text, f"{row.command.strip()} — uscita {status}")
+            text = tr("exit {}").format(status) + (f" · {note}" if note else "")
+            row.set_state("bad", text, f"{row.command.strip()} — {text}")
 
     def tab_closed(self, tab):
         """I comandi rimasti a metà in una scheda chiusa smettono di girare."""
@@ -858,7 +1061,7 @@ class Panel(Gtk.Box):
             except AIError as error:
                 result = (False, str(error))
             except Exception as error:   # niente deve far cadere la finestra
-                result = (False, f"Errore inatteso: {error}")
+                result = (False, tr("Unexpected error: {}").format(error))
             GLib.idle_add(self.on_ai_answer, asked, *result)
 
         threading.Thread(target=work, daemon=True).start()
@@ -871,7 +1074,7 @@ class Panel(Gtk.Box):
             return False
         suggestions = parse_suggestions(text)
         if not suggestions:
-            asked.finish(text.strip()[:600] or "Nessuna risposta.")
+            asked.finish(text.strip()[:600] or tr("No answer."))
             return False
         asked.finish()
         index = asked.get_index()
@@ -932,7 +1135,7 @@ class Tab(Gtk.ScrolledWindow):
         self.label.set_width_chars(8)
         self.label.set_max_width_chars(22)
         self.header.pack_start(self.label, True, True, 0)
-        close = icon_button("window-close-symbolic", "Chiudi la scheda (Ctrl+Maiusc+W)")
+        close = icon_button("window-close-symbolic", tr("Close tab (Ctrl+Shift+W)"))
         close.connect("clicked", lambda *_: window.close_tab(self, ask=True))
         self.header.pack_start(close, False, False, 0)
         self.header.show_all()
@@ -946,8 +1149,7 @@ class Tab(Gtk.ScrolledWindow):
         argv = find_shell()
         if not argv:
             self.term.feed(
-                "Non trovo il comando «conchiglia».\r\n"
-                "Dovrebbe stare in ~/.local/bin/conchiglia.\r\n".encode())
+                tr("Cannot find the «conchiglia» command.\r\nIt should be in ~/.local/bin/conchiglia.\r\n").encode())
             return
         if not directory or not os.path.isdir(directory):
             directory = os.path.expanduser("~")
@@ -961,12 +1163,12 @@ class Tab(Gtk.ScrolledWindow):
                 GLib.SpawnFlags.DEFAULT, None, None, -1, None,
                 self.on_spawned)
         except Exception as error:
-            self.term.feed(f"Non riesco ad avviare la shell: {error}\r\n".encode())
+            self.term.feed((tr("Cannot start the shell: {}").format(error) + "\r\n").encode())
 
     def on_spawned(self, term, pid, error, *_):
         if error is not None or pid in (None, -1):
-            message = error.message if error is not None else "errore sconosciuto"
-            self.term.feed(f"Non riesco ad avviare la shell: {message}\r\n".encode())
+            message = error.message if error is not None else tr("unknown error")
+            self.term.feed((tr("Cannot start the shell: {}").format(message) + "\r\n").encode())
             return
         self.child_pid = pid
 
@@ -1036,14 +1238,14 @@ class Window(Gtk.ApplicationWindow):
 
         self.bar = Gtk.HeaderBar(show_close_button=True, title=TITLE)
         self.bar.get_style_context().add_class("conchiglia")
-        new_tab = icon_button("tab-new-symbolic", "Nuova scheda (Ctrl+Maiusc+T)")
+        new_tab = icon_button("tab-new-symbolic", tr("New tab (Ctrl+Shift+T)"))
         new_tab.connect("clicked", lambda *_: self.new_tab())
         self.bar.pack_start(new_tab)
         self.panel_button = Gtk.ToggleButton()
         self.panel_button.set_image(Gtk.Image.new_from_icon_name(
             "view-list-symbolic", Gtk.IconSize.BUTTON))
         self.panel_button.set_relief(Gtk.ReliefStyle.NONE)
-        self.panel_button.set_tooltip_text("Pannello dei comandi (F9)")
+        self.panel_button.set_tooltip_text(tr("Command panel (F9)"))
         self.panel_button.set_focus_on_click(False)
         self.bar.pack_end(self.panel_button)
         self.set_titlebar(self.bar)
@@ -1104,8 +1306,8 @@ class Window(Gtk.ApplicationWindow):
         if tab not in self.tabs():
             return
         if ask and tab.command_running() and not self.confirm(
-                "In questa scheda c'è un comando ancora in esecuzione",
-                "Chiudendo la scheda il comando viene interrotto."):
+                tr("A command is still running in this tab"),
+                tr("Closing the tab will stop it.")):
             return
         self.get_application().tabs.pop(tab.tab_id, None)
         self.panel.tab_closed(tab)
@@ -1239,8 +1441,8 @@ class Window(Gtk.ApplicationWindow):
             message_type=Gtk.MessageType.QUESTION,
             buttons=Gtk.ButtonsType.NONE, text=text)
         dialog.format_secondary_text(detail)
-        dialog.add_button("Annulla", Gtk.ResponseType.CANCEL)
-        dialog.add_button("Chiudi lo stesso", Gtk.ResponseType.OK)
+        dialog.add_button(tr("Cancel"), Gtk.ResponseType.CANCEL)
+        dialog.add_button(tr("Close anyway"), Gtk.ResponseType.OK)
         dialog.set_default_response(Gtk.ResponseType.CANCEL)
         answer = dialog.run()
         dialog.destroy()
@@ -1249,8 +1451,8 @@ class Window(Gtk.ApplicationWindow):
     def on_delete(self, *_):
         busy = [tab for tab in self.tabs() if tab.command_running()]
         if busy and not self.confirm(
-                "C'è un comando ancora in esecuzione",
-                "Chiudendo la finestra il comando viene interrotto."):
+                tr("A command is still running"),
+                tr("Closing the window will stop it.")):
             return True
         app = self.get_application()
         for tab in self.tabs():
@@ -1328,15 +1530,15 @@ class Window(Gtk.ApplicationWindow):
         menu = Gtk.Menu()
         panel_shown = self.panel_button.get_active()
         entries = (
-            ("Copia", term.get_has_selection(),
+            (tr("Copy"), term.get_has_selection(),
              lambda *_: term.copy_clipboard_format(Vte.Format.TEXT)),
-            ("Incolla", True, lambda *_: term.paste_clipboard()),
+            (tr("Paste"), True, lambda *_: term.paste_clipboard()),
             None,
-            ("Nuova scheda", True, lambda *_: self.new_tab()),
-            ("Nuova finestra", True,
+            (tr("New tab"), True, lambda *_: self.new_tab()),
+            (tr("New window"), True,
              lambda *_: self.get_application().new_window()),
             None,
-            ("Nascondi i comandi" if panel_shown else "Mostra i comandi", True,
+            (tr("Hide commands") if panel_shown else tr("Show commands"), True,
              lambda *_: self.panel_button.set_active(not panel_shown)),
         )
         for entry in entries:
@@ -1361,9 +1563,9 @@ class Window(Gtk.ApplicationWindow):
 
 class AISettings(Gtk.Dialog):
     def __init__(self, parent, config):
-        super().__init__(title="Assistente AI", transient_for=parent, modal=True)
-        self.add_button("Annulla", Gtk.ResponseType.CANCEL)
-        self.add_button("Salva", Gtk.ResponseType.OK)
+        super().__init__(title=tr("AI helper"), transient_for=parent, modal=True)
+        self.add_button(tr("Cancel"), Gtk.ResponseType.CANCEL)
+        self.add_button(tr("Save"), Gtk.ResponseType.OK)
         self.set_default_response(Gtk.ResponseType.OK)
         self.set_default_size(520, -1)
         self.loading = False
@@ -1382,11 +1584,11 @@ class AISettings(Gtk.Dialog):
         self.provider = Gtk.ComboBoxText()
         for provider in PROVIDERS:
             self.provider.append(provider[0], provider[1])
-        field(0, "Fornitore", self.provider)
+        field(0, tr("Provider"), self.provider)
 
         self.base_url = Gtk.Entry()
         self.base_url.set_placeholder_text("https://…/v1")
-        field(1, "Indirizzo", self.base_url)
+        field(1, tr("Address"), self.base_url)
 
         self.key = Gtk.Entry()
         self.key.set_visibility(False)
@@ -1394,10 +1596,10 @@ class AISettings(Gtk.Dialog):
         self.key.set_icon_from_icon_name(Gtk.EntryIconPosition.SECONDARY,
                                          "view-reveal-symbolic")
         self.key.set_icon_tooltip_text(Gtk.EntryIconPosition.SECONDARY,
-                                       "Mostra o nascondi la chiave")
+                                       tr("Show or hide the key"))
         self.key.connect("icon-press", lambda entry, *_: entry.set_visibility(
             not entry.get_visibility()))
-        field(2, "Chiave", self.key)
+        field(2, tr("Key"), self.key)
         self.key_hint = Gtk.Label(xalign=0)
         self.key_hint.get_style_context().add_class("dim-label")
         self.key_hint.set_line_wrap(True)
@@ -1405,15 +1607,15 @@ class AISettings(Gtk.Dialog):
 
         models = Gtk.Box(spacing=6)
         self.model = Gtk.ComboBoxText.new_with_entry()
-        self.model.get_child().set_placeholder_text("nome del modello")
+        self.model.get_child().set_placeholder_text(tr("model name"))
         self.model.get_child().set_activates_default(True)
         models.pack_start(self.model, True, True, 0)
-        self.load_button = Gtk.Button(label="Elenco")
+        self.load_button = Gtk.Button(label=tr("List"))
         self.load_button.set_tooltip_text(
-            "Chiede al fornitore l'elenco dei modelli: serve anche a provare la chiave")
+            tr("Ask the provider for its models: this also checks the key"))
         self.load_button.connect("clicked", self.on_load_models)
         models.pack_start(self.load_button, False, False, 0)
-        field(4, "Modello", models)
+        field(4, tr("Model"), models)
 
         self.status = Gtk.Label(xalign=0)
         self.status.set_line_wrap(True)
@@ -1425,11 +1627,7 @@ class AISettings(Gtk.Dialog):
         note.set_max_width_chars(60)
         note.get_style_context().add_class("dim-label")
         note.set_text(
-            "La chiave resta su questo computer, nel file "
-            "~/.config/conchiglia/ai.json che puoi leggere solo tu. "
-            "All'AI viene mandata soltanto la domanda che scrivi: né la "
-            "cronologia, né i nomi dei tuoi file. I comandi proposti non "
-            "partono mai da soli.")
+            tr("The key stays on this computer, in the file ~/.config/conchiglia/ai.json that only you can read. Only the question you type is sent to the AI: no history, no file names. Suggested commands never run by themselves."))
         grid.attach(note, 0, 6, 2, 1)
 
         self.provider.connect("changed", self.on_provider)
@@ -1450,13 +1648,13 @@ class AISettings(Gtk.Dialog):
         self.model.get_child().set_text(model)
         self.status.set_text("")
         if not variable:
-            self.key_hint.set_text("Per i servizi sul tuo computer la chiave può restare vuota.")
+            self.key_hint.set_text(tr("For services on your own computer the key can stay empty."))
         elif os.environ.get(variable):
             self.key_hint.set_text(
-                f"Se la lasci vuota uso la variabile {variable}, che è già impostata.")
+                tr("If you leave it empty, the variable {} is used: it is already set.").format(variable))
         else:
             self.key_hint.set_text(
-                f"Incolla qui la chiave, oppure lasciala vuota e imposta la variabile {variable}.")
+                tr("Paste the key here, or leave it empty and set the variable {}.").format(variable))
 
     def result(self):
         return {
@@ -1471,7 +1669,7 @@ class AISettings(Gtk.Dialog):
             return
         self.loading = True
         self.load_button.set_sensitive(False)
-        self.status.set_text("Chiedo l'elenco dei modelli…")
+        self.status.set_text(tr("Asking for the list of models…"))
         config = self.result()
 
         def work():
@@ -1480,7 +1678,7 @@ class AISettings(Gtk.Dialog):
             except AIError as error:
                 outcome = (False, str(error))
             except Exception as error:
-                outcome = (False, f"Errore inatteso: {error}")
+                outcome = (False, tr("Unexpected error: {}").format(error))
             GLib.idle_add(self.on_models, *outcome)
 
         threading.Thread(target=work, daemon=True).start()
@@ -1500,8 +1698,8 @@ class AISettings(Gtk.Dialog):
         if not current and value:
             current = value[0]
         self.model.get_child().set_text(current)
-        self.status.set_text(f"La chiave funziona: {len(value)} modelli disponibili."
-                             if value else "Nessun modello in elenco.")
+        self.status.set_text(tr("The key works: {} models available.").format(len(value))
+                             if value else tr("The list of models is empty."))
         return False
 
 
@@ -1637,7 +1835,7 @@ class App(Gtk.Application):
                     transient_for=parent, modal=True,
                     message_type=Gtk.MessageType.ERROR,
                     buttons=Gtk.ButtonsType.CLOSE,
-                    text="Non riesco a salvare le impostazioni dell'AI")
+                    text=tr("Cannot save the AI settings"))
                 message.format_secondary_text(str(error))
                 message.run()
                 message.destroy()
