@@ -429,11 +429,11 @@ RISKY = re.compile(
 
 
 # Gli effetti disegnati sopra il terminale (tempi in millisecondi).
-SWEEP_FILL = 750        # lo sfondo che riempie la riga del comando, da sinistra a destra
-SWEEP_HOLD = 1100       # quanto resta pieno
-SWEEP_FADE = 900        # quanto ci mette a sparire
-VEIL_OUTPUT = 340       # l'output del comando che compare in dissolvenza
-VEIL_PROMPT = 240       # il prompt nuovo che compare in dissolvenza
+SWEEP_FILL = 1400       # lo sfondo che riempie la riga del comando, da sinistra a destra
+SWEEP_HOLD = 1500       # quanto resta pieno
+SWEEP_FADE = 1400       # quanto ci mette a sparire
+VEIL_OUTPUT = 600       # l'output del comando che compare in dissolvenza
+VEIL_PROMPT = 450       # il prompt nuovo che compare in dissolvenza
 RUNLINE_DELAY = 350     # la linea «sto lavorando» parte solo per i comandi non istantanei
 
 
@@ -733,7 +733,7 @@ class CommandRow(Gtk.ListBoxRow):
 
         self.revealer = Gtk.Revealer()
         self.revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
-        self.revealer.set_transition_duration(240)
+        self.revealer.set_transition_duration(380)
         self.add(self.revealer)
 
         self.box = Gtk.Box(spacing=8)
@@ -743,7 +743,7 @@ class CommandRow(Gtk.ListBoxRow):
         # Lo stato: in attesa, in corso, riuscito, fallito (con dissolvenza).
         self.status_stack = Gtk.Stack()
         self.status_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        self.status_stack.set_transition_duration(350)
+        self.status_stack.set_transition_duration(500)
         self.status_stack.set_valign(Gtk.Align.CENTER)
         self.status_stack.set_size_request(18, -1)
         self.spinner = Gtk.Spinner()
@@ -819,9 +819,9 @@ class CommandRow(Gtk.ListBoxRow):
 
         def reveal():
             self.revealer.set_reveal_child(True)
-            play_class(self.box, "entra", 600)
+            play_class(self.box, "entra", 1000)
             if flash:
-                play_class(self, "nuovo", 1500)
+                play_class(self, "nuovo", 2400)
             return False
 
         if delay:
@@ -847,7 +847,7 @@ class QuestionRow(Gtk.ListBoxRow):
         self.set_activatable(False)
         self.revealer = Gtk.Revealer()
         self.revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
-        self.revealer.set_transition_duration(240)
+        self.revealer.set_transition_duration(380)
         self.add(self.revealer)
         self.box = Gtk.Box(spacing=8)
         self.box.set_border_width(6)
@@ -882,7 +882,7 @@ class QuestionRow(Gtk.ListBoxRow):
         self.note.set_visible(bool(note))
         if error:
             self.note.get_style_context().add_class("errore")
-        play_class(self.box, "entra", 600)
+        play_class(self.box, "entra", 1000)
 
 
 # --------------------------------------------------------------------------
@@ -912,7 +912,7 @@ class Panel(Gtk.Box):
 
         self.stack = Gtk.Stack()
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        self.stack.set_transition_duration(220)
+        self.stack.set_transition_duration(360)
         switcher = Gtk.StackSwitcher()
         switcher.set_stack(self.stack)
         switcher.set_homogeneous(True)
@@ -1019,7 +1019,7 @@ class Panel(Gtk.Box):
 
     def cascade(self, box):
         for index, row in enumerate(box.get_children()):
-            row.appear(delay=40 + 28 * min(index, 14))
+            row.appear(delay=60 + 45 * min(index, 14))
 
     def seed(self):
         """La prima volta che il pannello si vede, i comandi recenti entrano uno dopo l'altro."""
@@ -1092,7 +1092,7 @@ class Panel(Gtk.Box):
         if self.app.is_favorite(command):
             for row in self.favorites.get_children():
                 if row.command == command:
-                    play_class(row, "nuovo", 1500)
+                    play_class(row, "nuovo", 2400)
         else:
             self.app.toggle_favorite(command)
 
@@ -1150,7 +1150,7 @@ class Panel(Gtk.Box):
         for offset, (command, why) in enumerate(suggestions):
             row = CommandRow(self, command, "ai", why)
             self.ai_list.insert(row, index + 1 + offset)
-            row.appear(delay=140 * offset + 1, flash=True)
+            row.appear(delay=220 * offset + 1, flash=True)
         return False
 
 
@@ -1299,7 +1299,7 @@ class Tab(Gtk.Overlay):
         changed = theme is not self.theme
         self.theme = theme
         if changed and self.get_realized():
-            self.add_effect("veil", row=None, duration=380)   # i colori nuovi entrano in dissolvenza
+            self.add_effect("veil", row=None, duration=650)   # i colori nuovi entrano in dissolvenza
         term = self.term
         term.set_colors(rgba(theme["fg"]), rgba(theme["bg"]),
                         [rgba(c) for c in theme["palette"]])
@@ -1417,11 +1417,11 @@ class Tab(Gtk.Overlay):
             return age >= effect["duration"]
         if kind == "sweep":
             if effect["failed"] is not None:
-                return now - effect["failed"] >= 800
+                return now - effect["failed"] >= 1300
             start = effect["release"] if effect["release"] is not None \
                 else effect["t0"] + SWEEP_FILL + SWEEP_HOLD
             return now - start >= SWEEP_FADE
-        return effect["stop"] is not None and now - effect["stop"] >= 600
+        return effect["stop"] is not None and now - effect["stop"] >= 900
 
     def update_effect(self, effect, now):
         age = now - effect["t0"]
@@ -1441,7 +1441,7 @@ class Tab(Gtk.Overlay):
             # Parte veloce e frena in modo esponenziale.
             reach = full * (1.0 if effect["flash"] else ease_out_expo(age / SWEEP_FILL))
             if effect["failed"] is not None:
-                opacity = 1 - smooth((now - effect["failed"] - 220) / 580)
+                opacity = 1 - smooth((now - effect["failed"] - 350) / 950)
             else:
                 start = effect["release"] if effect["release"] is not None \
                     else effect["t0"] + SWEEP_FILL + SWEEP_HOLD
@@ -1451,16 +1451,16 @@ class Tab(Gtk.Overlay):
             self.place(effect["parts"][0], left, top, reach, bottom - top, opacity)
         else:
             line, glow = effect["parts"]
-            shown = smooth((age - RUNLINE_DELAY) / 250)
+            shown = smooth((age - RUNLINE_DELAY) / 400)
             top = origin[-1]
             if effect["stop"] is not None:
                 # Un comando istantaneo non fa in tempo a mostrare la linea.
                 seen = effect["stop"] - effect["t0"] > RUNLINE_DELAY + 120
-                shown = (1 - smooth((now - effect["stop"]) / 600)) if seen else 0
+                shown = (1 - smooth((now - effect["stop"]) / 900)) if seen else 0
                 self.place(glow, 0, top, 1, 2, 0)
             else:
                 span = width * 0.3
-                head = ((age / 1500) % 1.0) * (width + span) - span
+                head = ((age / 2400) % 1.0) * (width + span) - span
                 self.place(glow, head, top, span, 2, shown)
             self.place(line, 0, top, width, 2, shown)
 
@@ -1568,7 +1568,7 @@ class Window(Gtk.ApplicationWindow):
         ask_box.pack_start(self.ask_allow, False, False, 0)
         self.ask_revealer = Gtk.Revealer()
         self.ask_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
-        self.ask_revealer.set_transition_duration(240)
+        self.ask_revealer.set_transition_duration(380)
         self.ask_revealer.add(ask_box)
 
         self.notebook = Gtk.Notebook()
@@ -1583,7 +1583,7 @@ class Window(Gtk.ApplicationWindow):
         self.panel = Panel(self)
         self.panel_revealer = Gtk.Revealer()
         self.panel_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_LEFT)
-        self.panel_revealer.set_transition_duration(260)
+        self.panel_revealer.set_transition_duration(420)
         self.panel_revealer.add(self.panel)
 
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -1647,7 +1647,7 @@ class Window(Gtk.ApplicationWindow):
     def on_switch_page(self, notebook, tab, index):
         self.set_window_title(tab.title)
         # La scheda che arriva compare in dissolvenza.
-        play_class(tab, "appare", 260)
+        play_class(tab, "appare", 450)
         GLib.idle_add(lambda: tab.term.grab_focus() or False)
 
     def tab_title_changed(self, tab):
@@ -2676,7 +2676,7 @@ class App(Gtk.Application):
             border-radius: 7px;
             background-image: linear-gradient(to right, alpha({green}, 0.26),
                                               alpha({green}, 0.24) 72%, alpha({green}, 0.08));
-            transition: background-image 200ms ease;
+            transition: background-image 350ms ease;
         }}
         .riempimento.fallito {{
             background-image: linear-gradient(to right, alpha({red}, 0.30),
@@ -2684,7 +2684,7 @@ class App(Gtk.Application):
         }}
         .linea {{
             background-color: alpha({accent}, 0.25);
-            transition: background-color 200ms ease;
+            transition: background-color 350ms ease;
         }}
         .linea.riuscita {{ background-color: alpha({green}, 0.9); }}
         .linea.fallita {{ background-color: alpha({red}, 0.9); }}
@@ -2693,7 +2693,7 @@ class App(Gtk.Application):
                                               {accent}, alpha({accent}, 0));
         }}
         .scheda.appare {{
-            animation: dissolvenza 260ms ease-out;
+            animation: dissolvenza 450ms ease-out;
         }}
 
         notebook.schede, notebook.schede > stack {{
@@ -2753,10 +2753,10 @@ class App(Gtk.Application):
             background-color: alpha({fg}, 0.07);
         }}
         .pannello row.nuovo {{
-            animation: arrivo 1500ms ease-out;
+            animation: arrivo 2400ms ease-out;
         }}
         .pannello .entra {{
-            animation: dissolvenza 600ms ease-out;
+            animation: dissolvenza 1000ms ease-out;
         }}
         .pannello .comando {{
             font-family: monospace;
