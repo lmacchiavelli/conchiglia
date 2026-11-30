@@ -41,7 +41,9 @@ Conchiglia is three Python files with no third-party Python packages:
   - *AI* — describe what you want in plain words and get commands back.
 - *Recent*, *Favourites*, *Shell* and *AI* are the names you see in English; with an Italian system they read *Recenti*, *Preferiti*, *Shell* and *AI*.
 - One click on a command **writes it on the prompt** so you can read or edit it first; ▶ runs it straight away.
-- Animations: rows slide and fade in, new commands flash briefly, tabs cross-fade, the panel slides. They follow your desktop's "reduce animations" setting.
+- Animations in the terminal itself: when you run a command, the background of the line you just typed fills from left to right — fast at first, then braking exponentially — in green, turning red if the command fails. The output and the next prompt fade in, and a thin light runs along the top while a command is working.
+- Animations around it: panel rows slide and fade in, new commands flash briefly, tabs cross-fade, the panel slides.
+- All of them follow your desktop's "reduce animations" setting, and the terminal ones can be switched off from the right-click menu (*Animations*).
 - The window colours follow the shell theme, and change live when you type `theme bosco`.
 
 **Languages:** English, and Italian when your system language is Italian. Set `CONCHIGLIA_LANG=en` or `CONCHIGLIA_LANG=it` to choose by hand.

@@ -8,12 +8,14 @@ quelli suggeriti da un'AI a scelta (con la propria chiave).
 """
 
 import json
+import math
 import os
 import re
 import shutil
 import socket
 import sys
 import threading
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -61,6 +63,8 @@ IT = {
         "AI collegata: {} — esegue i comandi senza chiedere",
     "Don't ask again":
         "Non chiedere più",
+    "Animations":
+        "Animazioni",
     "Run this AI's commands without asking, until it disconnects. Commands that look risky (sudo, rm, dd, piping into a shell and a few more) still ask.":
         "Esegue i comandi di questa AI senza chiedere, finché resta collegata. I comandi che sembrano rischiosi (sudo, rm, dd, passaggio a una shell e pochi altri) chiedono comunque.",
     "Run commands without asking":
@@ -422,6 +426,31 @@ RISKY = re.compile(
     r"|\|\s*(?:ba|z|da|k)?sh\b"
     r"|\bgit\s+(?:push|clean|reset\s+--hard)"
     r"|>\s*/dev/(?:sd|nvme|vd|mmcblk)")
+
+
+# Gli effetti disegnati sopra il terminale (tempi in millisecondi).
+SWEEP_FILL = 750        # lo sfondo che riempie la riga del comando, da sinistra a destra
+SWEEP_HOLD = 1100       # quanto resta pieno
+SWEEP_FADE = 900        # quanto ci mette a sparire
+VEIL_OUTPUT = 340       # l'output del comando che compare in dissolvenza
+VEIL_PROMPT = 240       # il prompt nuovo che compare in dissolvenza
+RUNLINE_DELAY = 350     # la linea «sto lavorando» parte solo per i comandi non istantanei
+
+
+def ease_out_expo(t):
+    """Parte veloce e frena in modo esponenziale: 0 → 1."""
+    return 1.0 if t >= 1 else 1 - 2 ** (-10 * max(0.0, t))
+
+
+def smooth(t):
+    t = min(1.0, max(0.0, t))
+    return t * t * (3 - 2 * t)
+
+
+def cell_width(text):
+    """Quante colonne del terminale occupa il testo."""
+    return sum(0 if unicodedata.combining(ch) else
+               2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
 
 
 def clean_input(text):
@@ -1130,16 +1159,19 @@ class Panel(Gtk.Box):
 # --------------------------------------------------------------------------
 
 
-class Tab(Gtk.ScrolledWindow):
+class Tab(Gtk.Overlay):
     def __init__(self, window, tab_id, directory=None):
         super().__init__()
         self.owner = window
         self.tab_id = tab_id
         self.child_pid = None
         self.title = TITLE
-        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.set_propagate_natural_width(True)
-        self.set_propagate_natural_height(True)
+        self.theme = THEMES[DEFAULT_THEME]
+        self.effects = []           # gli effetti in corso, appoggiati sopra il terminale
+        self.rects = {}             # riquadro di un effetto → dove va (x, y, larghezza, altezza)
+        self.ticking = 0
+        self.sweep = None           # lo sfondo della riga dell'ultimo comando
+        self.runline = None         # la linea che scorre mentre un comando lavora
         self.get_style_context().add_class("scheda")
 
         term = self.term = Vte.Terminal()
@@ -1163,7 +1195,13 @@ class Tab(Gtk.ScrolledWindow):
         term.connect("child-exited", self.on_child_exited)
         term.connect("key-press-event", window.on_key)
         term.connect("button-press-event", window.on_button)
-        self.add(term)
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_propagate_natural_width(True)
+        scroller.set_propagate_natural_height(True)
+        scroller.add(term)
+        self.add(scroller)
+        self.connect("get-child-position", self.on_child_position)
 
         # L'etichetta della scheda: rotellina mentre gira un comando, nome, chiusura.
         self.header = Gtk.Box(spacing=6)
@@ -1258,6 +1296,10 @@ class Tab(Gtk.ScrolledWindow):
 
     def apply_theme(self, name):
         theme = THEMES.get(name, THEMES[DEFAULT_THEME])
+        changed = theme is not self.theme
+        self.theme = theme
+        if changed and self.get_realized():
+            self.add_effect("veil", row=None, duration=380)   # i colori nuovi entrano in dissolvenza
         term = self.term
         term.set_colors(rgba(theme["fg"]), rgba(theme["bg"]),
                         [rgba(c) for c in theme["palette"]])
@@ -1265,6 +1307,175 @@ class Tab(Gtk.ScrolledWindow):
         term.set_color_cursor_foreground(rgba(theme["bg"]))
         term.set_color_highlight(rgba(theme["select"]))
         term.set_color_highlight_foreground(rgba(theme["palette"][15]))
+
+
+    # ---- effetti sopra il terminale ------------------------------------------------------
+    # Ogni effetto è fatto di riquadri colorati appoggiati sopra il terminale, che
+    # lasciano passare mouse e tastiera: a ogni fotogramma se ne cambiano
+    # posizione, larghezza e trasparenza. I colori stanno nel foglio di stile.
+
+    PARTS = {"veil": ("velo",), "sweep": ("riempimento",), "runline": ("linea", "bagliore")}
+
+    def effects_on(self):
+        return self.owner.get_application().effects_on()
+
+    def alive(self, effect):
+        return effect is not None and any(e is effect for e in self.effects)
+
+    def add_effect(self, kind, **fields):
+        if not self.effects_on():
+            return None
+        now = GLib.get_monotonic_time() / 1000
+        effect = dict(fields, kind=kind, t0=now, parts=[])
+        for name in self.PARTS[kind]:
+            box = Gtk.Box()
+            box.get_style_context().add_class(name)
+            box.set_opacity(0)
+            self.add_overlay(box)
+            self.set_overlay_pass_through(box, True)
+            box.show()
+            effect["parts"].append(box)
+        self.effects.append(effect)
+        while len(self.effects) > 12:
+            self.drop_effect(self.effects[0])
+        self.update_effect(effect, now)
+        self.queue_allocate()
+        if not self.ticking:
+            self.ticking = self.add_tick_callback(self.on_tick)
+        return effect
+
+    def drop_effect(self, effect):
+        self.effects = [e for e in self.effects if e is not effect]
+        for box in effect["parts"]:
+            self.rects.pop(box, None)
+            box.destroy()
+        effect["parts"] = []
+
+    def place(self, box, x, y, width, height, opacity):
+        shown = width >= 1 and height >= 1 and opacity > 0.003
+        self.rects[box] = (int(x), int(y), max(1, int(width)), max(1, int(height)))
+        box.set_opacity(min(1.0, opacity) if shown else 0)
+
+    def on_child_position(self, _overlay, widget, allocation):
+        rect = self.rects.get(widget)
+        if rect is None:
+            return False
+        allocation.x, allocation.y, allocation.width, allocation.height = rect
+        return True
+
+    def row_y(self, row):
+        """La posizione verticale, dentro la scheda, di una riga del terminale."""
+        first = int(self.term.get_vadjustment().get_value())
+        padding = self.term.get_style_context().get_padding(Gtk.StateFlags.NORMAL)
+        origin = self.term.translate_coordinates(self, 0, 0) or (0, 0)
+        return origin[-1] + padding.top + (row - first) * self.term.get_char_height()
+
+    def command_started(self, command):
+        """Il comando parte: la sua riga si riempie di colore e l'output arriva in dissolvenza."""
+        if not self.effects_on():
+            return
+        column, row = self.term.get_cursor_position()
+        first_output = row + (1 if column > 0 else 0)     # la riga su cui scriverà il comando
+        columns = max(1, self.term.get_column_count())
+        lines = command.split("\n") or [""]
+        widths = [cell_width(line) + 2 for line in lines]  # il «❯ » davanti
+        rows = sum(max(1, math.ceil(width / columns)) for width in widths)
+        if self.alive(self.sweep) and self.sweep["release"] is None:
+            self.sweep["release"] = GLib.get_monotonic_time() / 1000   # quello di prima lascia il posto
+        self.sweep = self.add_effect(
+            "sweep", first=first_output - rows, last=first_output - 1,
+            cells=min(columns, max(widths)) if rows == len(lines) else columns,
+            release=None, failed=None, flash=False)
+        self.add_effect("veil", row=first_output, duration=VEIL_OUTPUT)
+        self.runline = self.add_effect("runline", stop=None)
+
+    def command_finished(self, status):
+        """Il comando è finito: il prompt nuovo entra in dissolvenza; se è fallito, il colore diventa rosso."""
+        now = GLib.get_monotonic_time() / 1000
+        if self.alive(self.runline):
+            self.runline["stop"] = now
+            self.runline["parts"][0].get_style_context().add_class(
+                "fallita" if status else "riuscita")
+        self.runline = None
+        if not self.effects_on():
+            return
+        if status != 0 and self.sweep is not None:
+            if not self.alive(self.sweep):      # era già sparito: la riga lampeggia di rosso
+                self.sweep = self.add_effect(
+                    "sweep", first=self.sweep["first"], last=self.sweep["last"],
+                    cells=self.sweep["cells"], release=None, failed=None, flash=True)
+            if self.sweep is not None:
+                self.sweep["failed"] = now
+                self.sweep["parts"][0].get_style_context().add_class("fallito")
+        column, row = self.term.get_cursor_position()
+        self.add_effect("veil", row=row + (1 if column > 0 else 0), duration=VEIL_PROMPT)
+
+    def effect_over(self, effect, now):
+        age = now - effect["t0"]
+        kind = effect["kind"]
+        if kind == "veil":
+            return age >= effect["duration"]
+        if kind == "sweep":
+            if effect["failed"] is not None:
+                return now - effect["failed"] >= 800
+            start = effect["release"] if effect["release"] is not None \
+                else effect["t0"] + SWEEP_FILL + SWEEP_HOLD
+            return now - start >= SWEEP_FADE
+        return effect["stop"] is not None and now - effect["stop"] >= 600
+
+    def update_effect(self, effect, now):
+        age = now - effect["t0"]
+        kind = effect["kind"]
+        width, height = self.get_allocated_width(), self.get_allocated_height()
+        origin = self.term.translate_coordinates(self, 0, 0) or (0, 0)
+        if kind == "veil":
+            top = 0 if effect["row"] is None else max(0, self.row_y(effect["row"]))
+            self.place(effect["parts"][0], 0, top, width, height - top,
+                       1 - smooth(age / effect["duration"]))
+        elif kind == "sweep":
+            top, bottom = self.row_y(effect["first"]), self.row_y(effect["last"] + 1)
+            padding = self.term.get_style_context().get_padding(Gtk.StateFlags.NORMAL)
+            cell = self.term.get_char_width()
+            left = origin[0] + max(0, padding.left - 8)
+            full = min(width - left - 6, (effect["cells"] + 1) * cell + 16)
+            # Parte veloce e frena in modo esponenziale.
+            reach = full * (1.0 if effect["flash"] else ease_out_expo(age / SWEEP_FILL))
+            if effect["failed"] is not None:
+                opacity = 1 - smooth((now - effect["failed"] - 220) / 580)
+            else:
+                start = effect["release"] if effect["release"] is not None \
+                    else effect["t0"] + SWEEP_FILL + SWEEP_HOLD
+                opacity = 1 - smooth((now - start) / SWEEP_FADE)
+            if bottom <= 0 or top >= height:
+                opacity = 0
+            self.place(effect["parts"][0], left, top, reach, bottom - top, opacity)
+        else:
+            line, glow = effect["parts"]
+            shown = smooth((age - RUNLINE_DELAY) / 250)
+            top = origin[-1]
+            if effect["stop"] is not None:
+                # Un comando istantaneo non fa in tempo a mostrare la linea.
+                seen = effect["stop"] - effect["t0"] > RUNLINE_DELAY + 120
+                shown = (1 - smooth((now - effect["stop"]) / 600)) if seen else 0
+                self.place(glow, 0, top, 1, 2, 0)
+            else:
+                span = width * 0.3
+                head = ((age / 1500) % 1.0) * (width + span) - span
+                self.place(glow, head, top, span, 2, shown)
+            self.place(line, 0, top, width, 2, shown)
+
+    def on_tick(self, _widget, clock):
+        now = clock.get_frame_time() / 1000
+        for effect in list(self.effects):
+            if self.effect_over(effect, now):
+                self.drop_effect(effect)
+            else:
+                self.update_effect(effect, now)
+        self.queue_allocate()
+        if not self.effects:
+            self.ticking = 0
+            return False
+        return True
 
     def on_title(self, term):
         self.title = term.get_window_title() or TITLE
@@ -1496,6 +1707,7 @@ class Window(Gtk.ApplicationWindow):
         event_id = str(message.get("id", ""))
         if kind == "start":
             tab.set_busy(True)
+            tab.command_started(str(message.get("cmd", "")))
             self.panel.command_started(tab, event_id, str(message.get("cmd", "")))
         elif kind == "end":
             tab.set_busy(False)
@@ -1504,6 +1716,7 @@ class Window(Gtk.ApplicationWindow):
                 duration = float(message.get("dur", 0))
             except (TypeError, ValueError):
                 status, duration = 0, 0.0
+            tab.command_finished(status)
             self.panel.command_finished(event_id, status, duration)
             self.get_application().control.command_finished(tab, status, duration)
 
@@ -1757,6 +1970,11 @@ class Window(Gtk.ApplicationWindow):
             item.set_sensitive(enabled)
             item.connect("activate", action)
             menu.append(item)
+        app = self.get_application()
+        animations = Gtk.CheckMenuItem(label=tr("Animations"))
+        animations.set_active(app.state.get("animazioni", True))
+        animations.connect("toggled", lambda item: app.set_effects(item.get_active()))
+        menu.append(animations)
         menu.attach_to_widget(term)
         menu.show_all()
         menu.popup_at_pointer(event)
@@ -2274,6 +2492,17 @@ class App(Gtk.Application):
         window.show_all()
         window.present()
 
+    def effects_on(self):
+        """Gli effetti nel terminale: accesi, a meno che l'utente o il sistema li abbiano spenti."""
+        if not self.state.get("animazioni", True):
+            return False
+        settings = Gtk.Settings.get_default()
+        return settings is None or settings.get_property("gtk-enable-animations")
+
+    def set_effects(self, enabled):
+        self.state["animazioni"] = bool(enabled)
+        save_state(self.state)
+
     def links_changed(self):
         """Mostra o nasconde, in ogni finestra, la spia dell'AI collegata."""
         links = [link for link in self.control.links if link.allowed] if self.control else []
@@ -2439,6 +2668,29 @@ class App(Gtk.Application):
         }}
         .richiesta .comando {{
             font-family: monospace;
+        }}
+        .velo {{
+            background-color: {bg};
+        }}
+        .riempimento {{
+            border-radius: 7px;
+            background-image: linear-gradient(to right, alpha({green}, 0.26),
+                                              alpha({green}, 0.24) 72%, alpha({green}, 0.08));
+            transition: background-image 200ms ease;
+        }}
+        .riempimento.fallito {{
+            background-image: linear-gradient(to right, alpha({red}, 0.30),
+                                              alpha({red}, 0.28) 72%, alpha({red}, 0.10));
+        }}
+        .linea {{
+            background-color: alpha({accent}, 0.25);
+            transition: background-color 200ms ease;
+        }}
+        .linea.riuscita {{ background-color: alpha({green}, 0.9); }}
+        .linea.fallita {{ background-color: alpha({red}, 0.9); }}
+        .bagliore {{
+            background-image: linear-gradient(to right, alpha({accent}, 0),
+                                              {accent}, alpha({accent}, 0));
         }}
         .scheda.appare {{
             animation: dissolvenza 260ms ease-out;
