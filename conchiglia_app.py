@@ -1,0 +1,1816 @@
+#!/usr/bin/env python3
+"""Conchiglia come programma a sé: una finestra propria con dentro la shell.
+
+Non serve aprire un terminale: questo programma apre la sua finestra e ci
+fa girare direttamente Conchiglia (non bash). La finestra ha le schede e un
+pannello laterale con i comandi: recenti, preferiti, quelli della shell e
+quelli suggeriti da un'AI a scelta (con la propria chiave).
+"""
+
+import json
+import os
+import re
+import shutil
+import socket
+import sys
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("Vte", "2.91")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango, Vte  # noqa: E402
+
+APP_ID = "io.github.lmacchiavelli.Conchiglia"
+TITLE = "Conchiglia"
+DEFAULT_THEME = "mare"
+PANEL_WIDTH = 310
+RECENT_SEED = 40      # quanti comandi della cronologia mostrare all'apertura
+RECENT_LIMIT = 150    # quanti comandi recenti tenere nel pannello
+
+# Sfondo, testo e i 16 colori di base per ciascun tema della shell.
+THEMES = {
+    "mare": dict(
+        bg="#0f1420", fg="#d5dcec", cursor="#5ac8ff", accent="#6eb4ff",
+        select="#26344f", panel="#141a2a",
+        palette=["#1b2233", "#ff6b6b", "#5adcaa", "#f0c878",
+                 "#6eb4ff", "#be8cff", "#50c8e6", "#c5cde0",
+                 "#4a5570", "#ff8f8f", "#7eeac2", "#ffdc9a",
+                 "#93c8ff", "#d2b0ff", "#86dcf0", "#f2f5fb"],
+    ),
+    "tramonto": dict(
+        bg="#1c1216", fg="#eedfd6", cursor="#ffb950", accent="#ffaa64",
+        select="#472b33", panel="#24181d",
+        palette=["#2b1c22", "#ff5a5a", "#bedc8c", "#ffc85a",
+                 "#8fa8ff", "#ff78aa", "#7fd0c8", "#e3d2c8",
+                 "#6b5560", "#ff8080", "#d4eba8", "#ffdc82",
+                 "#adc0ff", "#ff9cc2", "#a3e3dc", "#fff6ef"],
+    ),
+    "bosco": dict(
+        bg="#0f1712", fg="#d6e2d2", cursor="#82dc82", accent="#96d278",
+        select="#263c2c", panel="#141e18",
+        palette=["#1a251d", "#f06e64", "#82dc82", "#e6c882",
+                 "#6fb6d6", "#d0a0c8", "#8cd2c8", "#c8d6c4",
+                 "#4f6253", "#f59088", "#a6eba6", "#f0d9a0",
+                 "#94cce6", "#e0b8dc", "#aee3da", "#f3f8f0"],
+    ),
+}
+
+# I comandi propri della shell, con una riga di spiegazione ciascuno.
+GUIDE = (
+    ("aiuto", "tutto quello che la shell sa fare"),
+    ("tema", "mostra i temi di colore"),
+    ("tema mare", "il tema azzurro"),
+    ("tema tramonto", "il tema arancio e rosa"),
+    ("tema bosco", "il tema verde"),
+    ("cd ", "entra in una cartella"),
+    ("..", "sale di una cartella"),
+    ("ll", "elenco dei file con i dettagli"),
+    ("la", "elenco con anche i file nascosti"),
+    ("history", "la cronologia dei comandi"),
+    ("jobs", "i comandi in sottofondo"),
+    ("fg", "riporta in primo piano un comando sospeso"),
+    ("bg", "fa proseguire in sottofondo un comando sospeso"),
+    ("alias ", "dà un nome corto a un comando: alias nome='comando'"),
+    ("export ", "imposta una variabile: export NOME=valore"),
+    ("type ", "dice che cos'è un comando"),
+    ("exit", "chiude la scheda"),
+)
+
+URL_PATTERN = r"(?:https?|ftp)://[^\s\"'<>()\[\]{}]+[^\s\"'<>()\[\]{}.,;:!?]"
+PCRE2_MULTILINE = 0x00000400
+
+
+# --------------------------------------------------------------------------
+# File e cartelle
+# --------------------------------------------------------------------------
+
+
+def config_dir():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "conchiglia")
+
+
+def data_dir():
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(base, "conchiglia")
+
+
+def theme_file():
+    return os.path.join(config_dir(), "tema")
+
+
+def current_theme():
+    try:
+        with open(theme_file(), encoding="utf-8") as f:
+            name = f.read().strip()
+    except OSError:
+        return DEFAULT_THEME
+    return name if name in THEMES else DEFAULT_THEME
+
+
+def encode_line(text):
+    """Un comando su una riga sola, come nella cronologia della shell."""
+    return text.replace("\\", "\\\\").replace("\n", "\\n")
+
+
+def decode_line(line):
+    return re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1),
+                  line)
+
+
+def read_commands(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return [decode_line(line.rstrip("\n")) for line in f if line.strip()]
+    except OSError:
+        return []
+
+
+def write_commands(path, commands):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.writelines(encode_line(c) + "\n" for c in commands)
+    except OSError:
+        pass
+
+
+def recent_from_history():
+    """Gli ultimi comandi della cronologia, dal più vecchio al più nuovo, senza doppioni."""
+    seen, result = set(), []
+    for command in reversed(read_commands(os.path.join(data_dir(), "history"))):
+        if command not in seen:
+            seen.add(command)
+            result.append(command)
+            if len(result) >= RECENT_SEED:
+                break
+    return result[::-1]
+
+
+def load_state():
+    try:
+        with open(os.path.join(config_dir(), "finestra.json"), encoding="utf-8") as f:
+            state = json.load(f)
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state):
+    try:
+        os.makedirs(config_dir(), exist_ok=True)
+        with open(os.path.join(config_dir(), "finestra.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(state, f)
+    except OSError:
+        pass
+
+
+def find_shell():
+    """Il comando che avvia la shell: la copia accanto a questo file, o quella installata."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    beside = os.path.join(here, "conchiglia")
+    if os.path.isfile(beside) and os.access(beside, os.X_OK):
+        return [beside]
+    source = os.path.join(here, "conchiglia.py")
+    if os.path.isfile(source):
+        return [sys.executable or "python3", source]
+    found = shutil.which("conchiglia")
+    return [found] if found else None
+
+
+def rgba(text):
+    color = Gdk.RGBA()
+    color.parse(text)
+    return color
+
+
+def terminal_font():
+    try:
+        name = Gio.Settings.new("org.gnome.desktop.interface").get_string(
+            "monospace-font-name")
+    except Exception:
+        name = ""
+    font = Pango.FontDescription.from_string(name or "Monospace 12")
+    if font.get_size() < 12 * Pango.SCALE:
+        font.set_size(12 * Pango.SCALE)
+    return font
+
+
+def format_duration(seconds):
+    if seconds < 60:
+        return f"{seconds:.1f}".replace(".", ",") + " s"
+    minutes, rest = divmod(int(seconds), 60)
+    if minutes < 60:
+        return f"{minutes} min {rest} s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes} min"
+
+
+def icon_button(icon, tooltip):
+    button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
+    button.set_relief(Gtk.ReliefStyle.NONE)
+    button.set_tooltip_text(tooltip)
+    button.set_focus_on_click(False)
+    return button
+
+
+def play_class(widget, name, milliseconds):
+    """Fa partire un'animazione definita nel foglio di stile, poi la toglie."""
+    context = widget.get_style_context()
+    context.remove_class(name)
+    context.add_class(name)
+
+    def stop():
+        context.remove_class(name)
+        return False
+
+    GLib.timeout_add(milliseconds, stop)
+
+
+# --------------------------------------------------------------------------
+# Assistente AI: una chiave propria, di qualunque fornitore
+# --------------------------------------------------------------------------
+
+# id, nome, tipo di API, indirizzo, variabile d'ambiente con la chiave, modello proposto.
+# Due tipi di API bastano per quasi tutti: quella di Anthropic e quella
+# «compatibile OpenAI» (chat/completions), che usano tutti gli altri.
+PROVIDERS = (
+    ("anthropic", "Anthropic (Claude)", "anthropic",
+     "https://api.anthropic.com", "ANTHROPIC_API_KEY", "claude-opus-5-5"),
+    ("openai", "OpenAI", "openai",
+     "https://api.openai.com/v1", "OPENAI_API_KEY", ""),
+    ("gemini", "Google Gemini", "openai",
+     "https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY", ""),
+    ("mistral", "Mistral", "openai",
+     "https://api.mistral.ai/v1", "MISTRAL_API_KEY", ""),
+    ("groq", "Groq", "openai",
+     "https://api.groq.com/openai/v1", "GROQ_API_KEY", ""),
+    ("openrouter", "OpenRouter", "openai",
+     "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", ""),
+    ("deepseek", "DeepSeek", "openai",
+     "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY", ""),
+    ("xai", "xAI", "openai",
+     "https://api.x.ai/v1", "XAI_API_KEY", ""),
+    ("ollama", "Ollama (sul tuo computer, senza chiave)", "openai",
+     "http://localhost:11434/v1", "", ""),
+    ("custom", "Altro (compatibile OpenAI)", "openai", "", "", ""),
+)
+ANTHROPIC_VERSION = "2026-10-21"
+
+AI_SYSTEM = """You suggest shell commands for "Conchiglia", an interactive shell on Linux.
+
+Reply with at most 3 suggestions, best first. Each suggestion is exactly two lines:
+CMD: <a single-line command>
+WHY: <one short sentence, in the same language as the user's request>
+
+Write nothing else: no introduction, no code fences, no numbering.
+
+The shell supports pipes, redirections, && || ;, $VAR, $(command), $((arithmetic)),
+globbing and aliases. It does NOT support if/for/while, functions or ( ) subshells:
+use external tools such as find, xargs or awk instead.
+
+The user reads your suggestion and decides whether to run it. Do not suggest
+commands that delete or overwrite data unless the request asks for exactly that,
+and when a command changes or removes something, say so plainly in WHY."""
+
+
+class AIError(Exception):
+    """Un errore da mostrare così com'è a chi sta usando il pannello."""
+
+
+def provider_info(provider_id):
+    for provider in PROVIDERS:
+        if provider[0] == provider_id:
+            return provider
+    return PROVIDERS[-1]
+
+
+def ai_file():
+    return os.path.join(config_dir(), "ai.json")
+
+
+def load_ai_config():
+    try:
+        with open(ai_file(), encoding="utf-8") as f:
+            config = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(config, dict):
+        return {}
+    return {key: str(config.get(key, "")) for key in
+            ("provider", "base_url", "model", "key")}
+
+
+def save_ai_config(config):
+    """La chiave resta in un file che può leggere solo il proprietario."""
+    os.makedirs(config_dir(), exist_ok=True)
+    fd = os.open(ai_file(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=1)
+    os.chmod(ai_file(), 0o600)
+
+
+def ai_key(config):
+    """La chiave salvata oppure, se manca, quella nella variabile d'ambiente del fornitore."""
+    if config.get("key"):
+        return config["key"]
+    variable = provider_info(config.get("provider", ""))[4]
+    return os.environ.get(variable, "") if variable else ""
+
+
+def ai_ready(config):
+    return bool(config.get("base_url") and config.get("model"))
+
+
+def ai_base(config):
+    kind = provider_info(config.get("provider", ""))[2]
+    base = config.get("base_url", "").strip().rstrip("/")
+    if kind == "anthropic" and base.endswith("/v1"):
+        base = base[:-3]
+    parts = urllib.parse.urlsplit(base)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise AIError("L'indirizzo del servizio deve cominciare con https://")
+    local = parts.hostname in ("localhost", "127.0.0.1", "::1")
+    if parts.scheme == "http" and not local and ai_key(config):
+        raise AIError("Con http:// la chiave viaggerebbe in chiaro: usa https://")
+    return kind, base
+
+
+def ai_headers(kind, key):
+    if kind == "anthropic":
+        return {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION}
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def http_json(url, headers, payload=None, timeout=60):
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    request = urllib.request.Request(
+        url, data=data, method="POST" if data else "GET",
+        headers={"Content-Type": "application/json", "Accept": "application/json",
+                 "User-Agent": "conchiglia", **headers})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as error:
+        detail = ""
+        try:
+            body = json.loads(error.read().decode("utf-8", "replace"))
+            inner = body.get("error") if isinstance(body, dict) else None
+            detail = inner.get("message", "") if isinstance(inner, dict) else str(inner or "")
+        except (ValueError, OSError):
+            pass
+        meaning = {401: "chiave non valida", 403: "chiave senza permesso",
+                   404: "indirizzo o modello non trovato",
+                   429: "troppe richieste o credito finito"}.get(error.code)
+        if meaning is None:
+            meaning = "il servizio ha un problema" if error.code >= 500 else "richiesta rifiutata"
+        text = f"Errore {error.code}: {meaning}"
+        raise AIError(f"{text} — {detail[:300]}" if detail else text) from None
+    except urllib.error.URLError as error:
+        raise AIError(f"Non riesco a collegarmi: {error.reason}") from None
+    except (TimeoutError, socket.timeout):
+        raise AIError("Il servizio non ha risposto in tempo") from None
+    except ValueError:
+        raise AIError("Il servizio ha risposto in un modo che non capisco") from None
+
+
+def ai_models(config):
+    """I nomi dei modelli che il fornitore mette a disposizione con questa chiave."""
+    kind, base = ai_base(config)
+    path = "/v1/models?limit=1000" if kind == "anthropic" else "/models"
+    data = http_json(base + path, ai_headers(kind, ai_key(config)), timeout=30)
+    items = data.get("data") if isinstance(data, dict) else data
+    names = [str(item.get("id")) for item in items or []
+             if isinstance(item, dict) and item.get("id")]
+    return names if kind == "anthropic" else sorted(names)
+
+
+def ai_ask(config, question):
+    """Manda la domanda (e nient'altro) al fornitore scelto; restituisce il testo della risposta."""
+    kind, base = ai_base(config)
+    headers = ai_headers(kind, ai_key(config))
+    if kind == "anthropic":
+        data = http_json(base + "/v1/messages", headers, {
+            "model": config["model"],
+            "max_tokens": 16000,
+            "system": AI_SYSTEM,
+            "messages": [{"role": "user", "content": question}],
+        }, timeout=180)
+        if data.get("stop_reason") == "refusal":
+            raise AIError("Il modello ha preferito non rispondere a questa richiesta")
+        return "".join(block.get("text", "") for block in data.get("content") or []
+                       if isinstance(block, dict) and block.get("type") == "text")
+    data = http_json(base + "/chat/completions", headers, {
+        "model": config["model"],
+        "messages": [{"role": "system", "content": AI_SYSTEM},
+                     {"role": "user", "content": question}],
+    }, timeout=180)
+    try:
+        content = data["choices"][0]["message"].get("content") or ""
+    except (KeyError, IndexError, TypeError, AttributeError):
+        raise AIError("Il servizio ha risposto in un modo che non capisco") from None
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content
+                          if isinstance(part, dict))
+    return str(content)
+
+
+def parse_suggestions(text):
+    """Le coppie (comando, spiegazione) scritte dall'AI come righe CMD: e WHY:."""
+    found = []
+    for line in text.splitlines():
+        line = line.strip().strip("`").strip()
+        match = re.match(r"(?i)^(?:[-*]\s*|\d+[.)]\s*)?CMD:\s*(.+)$", line)
+        if match:
+            found.append([match.group(1).strip().strip("`").strip(), ""])
+            continue
+        match = re.match(r"(?i)^WHY:\s*(.+)$", line)
+        if match and found and not found[-1][1]:
+            found[-1][1] = match.group(1).strip()
+    return [(command, why) for command, why in found if command][:3]
+
+
+# --------------------------------------------------------------------------
+# Una riga del pannello: un comando
+# --------------------------------------------------------------------------
+
+
+class CommandRow(Gtk.ListBoxRow):
+    """Un comando nel pannello: un clic lo scrive nella riga della shell."""
+
+    def __init__(self, panel, command, kind, note=""):
+        super().__init__()
+        self.panel = panel
+        self.command = command
+        self.kind = kind          # "recent", "favorite", "guide" oppure "ai"
+        self.event_id = None
+        self.tab_id = None
+        self.search_text = (command + " " + note).lower()
+        self.set_tooltip_text(f"{command.strip()} — {note}" if note
+                              else command.strip())
+
+        self.revealer = Gtk.Revealer()
+        self.revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
+        self.revealer.set_transition_duration(240)
+        self.add(self.revealer)
+
+        self.box = Gtk.Box(spacing=8)
+        self.box.set_border_width(6)
+        self.revealer.add(self.box)
+
+        # Lo stato: in attesa, in corso, riuscito, fallito (con dissolvenza).
+        self.status_stack = Gtk.Stack()
+        self.status_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.status_stack.set_transition_duration(350)
+        self.status_stack.set_valign(Gtk.Align.CENTER)
+        self.status_stack.set_size_request(18, -1)
+        self.spinner = Gtk.Spinner()
+        for name, text in (("idle", "›"), ("ok", "✔"), ("bad", "✘")):
+            label = Gtk.Label(label=text)
+            label.get_style_context().add_class(name)
+            self.status_stack.add_named(label, name)
+        self.status_stack.add_named(self.spinner, "run")
+        self.box.pack_start(self.status_stack, False, False, 0)
+
+        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        texts.set_valign(Gtk.Align.CENTER)
+        shown = " ⏎ ".join(part.strip() for part in command.strip().split("\n"))
+        label = Gtk.Label(label=shown, xalign=0)
+        label.set_ellipsize(Pango.EllipsizeMode.END)
+        label.get_style_context().add_class("comando")
+        texts.pack_start(label, False, False, 0)
+        self.note = Gtk.Label(label=note, xalign=0)
+        self.note.set_ellipsize(Pango.EllipsizeMode.END)
+        if kind == "ai":   # i suggerimenti dell'AI si leggono per intero
+            for text in (label, self.note):
+                text.set_line_wrap(True)
+                text.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+                text.set_lines(4)
+                text.set_max_width_chars(24)
+        self.note.get_style_context().add_class("nota")
+        self.note.set_no_show_all(True)
+        self.note.set_visible(bool(note))
+        texts.pack_start(self.note, False, False, 0)
+        self.box.pack_start(texts, True, True, 0)
+
+        actions = Gtk.Box(spacing=0)
+        actions.set_valign(Gtk.Align.CENTER)
+        actions.get_style_context().add_class("azioni")
+        if kind != "guide":
+            self.star = icon_button("non-starred-symbolic", "")
+            self.star.connect("clicked", lambda *_: panel.app.toggle_favorite(command))
+            actions.pack_start(self.star, False, False, 0)
+            self.update_star()
+        else:
+            self.star = None
+        run = icon_button("media-playback-start-symbolic", "Esegui subito")
+        run.connect("clicked", lambda *_: panel.owner.run_command(command))
+        actions.pack_start(run, False, False, 0)
+        self.box.pack_start(actions, False, False, 0)
+        self.show_all()   # la riga resta chiusa finché non la si fa comparire
+
+    def update_star(self):
+        if self.star is None:
+            return
+        favorite = self.panel.app.is_favorite(self.command)
+        self.star.set_image(Gtk.Image.new_from_icon_name(
+            "starred-symbolic" if favorite else "non-starred-symbolic",
+            Gtk.IconSize.BUTTON))
+        self.star.set_tooltip_text("Togli dai preferiti" if favorite
+                                   else "Aggiungi ai preferiti")
+
+    def set_state(self, name, note=None, tooltip=None):
+        if name == "run":
+            self.spinner.start()
+        else:
+            self.spinner.stop()
+        self.status_stack.set_visible_child_name(name)
+        if note is not None:
+            self.note.set_text(note)
+            self.note.set_visible(bool(note))
+        if tooltip:
+            self.set_tooltip_text(tooltip)
+
+    def appear(self, delay=0, flash=False):
+        """La riga si apre scorrendo e compare in dissolvenza."""
+        self.show_all()
+
+        def reveal():
+            self.revealer.set_reveal_child(True)
+            play_class(self.box, "entra", 600)
+            if flash:
+                play_class(self, "nuovo", 1500)
+            return False
+
+        if delay:
+            GLib.timeout_add(delay, reveal)
+        else:
+            GLib.idle_add(reveal)
+
+    def vanish(self):
+        """La riga si richiude e poi sparisce."""
+        self.revealer.set_reveal_child(False)
+        GLib.timeout_add(self.revealer.get_transition_duration() + 30,
+                         lambda: self.destroy() or False)
+
+
+class QuestionRow(Gtk.ListBoxRow):
+    """La domanda fatta all'AI: gira finché non arriva la risposta."""
+
+    command = None
+
+    def __init__(self, question):
+        super().__init__()
+        self.search_text = question.lower()
+        self.set_activatable(False)
+        self.revealer = Gtk.Revealer()
+        self.revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
+        self.revealer.set_transition_duration(240)
+        self.add(self.revealer)
+        self.box = Gtk.Box(spacing=8)
+        self.box.set_border_width(6)
+        self.revealer.add(self.box)
+        self.spinner = Gtk.Spinner()
+        self.spinner.set_valign(Gtk.Align.START)
+        self.spinner.set_size_request(18, 18)
+        self.spinner.start()
+        self.box.pack_start(self.spinner, False, False, 0)
+        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        label = Gtk.Label(label=question, xalign=0)
+        label.set_line_wrap(True)
+        label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        label.get_style_context().add_class("domanda")
+        texts.pack_start(label, False, False, 0)
+        self.note = Gtk.Label(label="sto chiedendo…", xalign=0)
+        self.note.set_line_wrap(True)
+        self.note.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        self.note.set_selectable(True)
+        self.note.get_style_context().add_class("nota")
+        texts.pack_start(self.note, False, False, 0)
+        self.box.pack_start(texts, True, True, 0)
+        self.show_all()
+
+    def appear(self, delay=0, flash=False):
+        CommandRow.appear(self, delay, flash)
+
+    def finish(self, note="", error=False):
+        self.spinner.stop()
+        self.spinner.set_opacity(0)
+        self.note.set_text(note)
+        self.note.set_visible(bool(note))
+        if error:
+            self.note.get_style_context().add_class("errore")
+        play_class(self.box, "entra", 600)
+
+
+# --------------------------------------------------------------------------
+# Il pannello laterale dei comandi
+# --------------------------------------------------------------------------
+
+
+class Panel(Gtk.Box):
+    def __init__(self, window):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.owner = window
+        self.app = window.get_application()
+        self.rows_by_event = {}
+        self.recent_rows = {}       # comando → riga
+        self.seeded = False
+        self.set_size_request(PANEL_WIDTH, -1)
+        self.get_style_context().add_class("pannello")
+
+        self.search = Gtk.SearchEntry()
+        self.search.set_placeholder_text("Cerca un comando…")
+        self.search.set_margin_top(10)
+        self.search.set_margin_start(10)
+        self.search.set_margin_end(10)
+        self.search.connect("search-changed", self.on_search)
+        self.search.connect("stop-search", lambda *_: window.focus_terminal())
+        self.pack_start(self.search, False, False, 0)
+
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.stack.set_transition_duration(220)
+        switcher = Gtk.StackSwitcher()
+        switcher.set_stack(self.stack)
+        switcher.set_homogeneous(True)
+        switcher.set_margin_top(8)
+        switcher.set_margin_bottom(6)
+        switcher.set_margin_start(10)
+        switcher.set_margin_end(10)
+        self.pack_start(switcher, False, False, 0)
+        self.pack_start(self.stack, True, True, 0)
+
+        self.recent = self.make_list(
+            "Qui compaiono i comandi\nman mano che li esegui.")
+        self.stack.add_titled(self.scrolled(self.recent), "recenti", "Recenti")
+
+        self.favorites = self.make_list(
+            "Nessun preferito.\nScrivine uno qui sotto, oppure\n"
+            "premi la stella accanto a un comando.")
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        page.pack_start(self.scrolled(self.favorites), True, True, 0)
+        self.new_favorite = Gtk.Entry()
+        self.new_favorite.set_placeholder_text("Aggiungi un comando e premi Invio")
+        self.new_favorite.set_icon_from_icon_name(
+            Gtk.EntryIconPosition.SECONDARY, "list-add-symbolic")
+        self.new_favorite.set_margin_top(6)
+        self.new_favorite.set_margin_bottom(10)
+        self.new_favorite.set_margin_start(10)
+        self.new_favorite.set_margin_end(10)
+        self.new_favorite.connect("activate", self.on_new_favorite)
+        self.new_favorite.connect("icon-press", self.on_new_favorite)
+        page.pack_start(self.new_favorite, False, False, 0)
+        self.stack.add_titled(page, "preferiti", "Preferiti")
+
+        self.guide = self.make_list("")
+        self.stack.add_titled(self.scrolled(self.guide), "shell", "Shell")
+
+        self.ai_list = self.make_list(
+            "Chiedi con parole tue che cosa vuoi fare:\n"
+            "l'AI propone il comando, tu decidi se usarlo.\n\n"
+            "Serve una chiave di un fornitore a scelta:\n"
+            "premi l'ingranaggio qui sotto.")
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        page.pack_start(self.scrolled(self.ai_list), True, True, 0)
+        ask = Gtk.Box(spacing=4)
+        ask.set_margin_top(6)
+        ask.set_margin_bottom(10)
+        ask.set_margin_start(10)
+        ask.set_margin_end(6)
+        self.ai_entry = Gtk.Entry()
+        self.ai_entry.set_placeholder_text("Chiedi un comando all'AI…")
+        self.ai_entry.connect("activate", self.on_ai_ask)
+        ask.pack_start(self.ai_entry, True, True, 0)
+        settings = icon_button("emblem-system-symbolic", "Fornitore e chiave dell'AI")
+        settings.connect("clicked", lambda *_: self.app.open_ai_settings(window))
+        ask.pack_start(settings, False, False, 0)
+        page.pack_start(ask, False, False, 0)
+        self.stack.add_titled(page, "ai", "AI")
+        self.guide_shown = False
+        self.stack.connect("notify::visible-child-name", self.on_page)
+
+        hint = Gtk.Label(label="Un clic scrive il comando nella riga · ▶ lo esegue")
+        hint.get_style_context().add_class("nota")
+        hint.set_margin_bottom(8)
+        hint.set_line_wrap(True)
+        hint.set_justify(Gtk.Justification.CENTER)
+        self.pack_start(hint, False, False, 0)
+
+        for command in self.app.favorites:
+            row = CommandRow(self, command, "favorite")
+            self.favorites.add(row)
+            row.revealer.set_reveal_child(True)
+        for command, note in GUIDE:
+            self.guide.add(CommandRow(self, command, "guide", note))
+
+    def make_list(self, placeholder):
+        box = Gtk.ListBox()
+        box.set_selection_mode(Gtk.SelectionMode.NONE)
+        box.set_activate_on_single_click(True)
+        box.set_filter_func(self.filter_row)
+        box.connect("row-activated", lambda _box, row: row.command
+                    and self.owner.insert_command(row.command))
+        if placeholder:
+            label = Gtk.Label(label=placeholder)
+            label.set_justify(Gtk.Justification.CENTER)
+            label.get_style_context().add_class("nota")
+            label.set_margin_top(28)
+            label.show()
+            box.set_placeholder(label)
+        return box
+
+    @staticmethod
+    def scrolled(child):
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.add(child)
+        return scroller
+
+    # ---- ricerca -----------------------------------------------------------
+
+    def filter_row(self, row):
+        needle = self.search.get_text().strip().lower()
+        return not needle or needle in row.search_text
+
+    def on_search(self, *_):
+        for box in (self.recent, self.favorites, self.guide, self.ai_list):
+            box.invalidate_filter()
+
+    # ---- comparsa a cascata -------------------------------------------------
+
+    def cascade(self, box):
+        for index, row in enumerate(box.get_children()):
+            row.appear(delay=40 + 28 * min(index, 14))
+
+    def seed(self):
+        """La prima volta che il pannello si vede, i comandi recenti entrano uno dopo l'altro."""
+        if self.seeded:
+            return
+        self.seeded = True
+        # Dal più nuovo al più vecchio, sotto a quelli eseguiti nel frattempo.
+        for command in reversed(recent_from_history()):
+            if command not in self.recent_rows:
+                row = CommandRow(self, command, "recent")
+                self.recent_rows[command] = row
+                self.recent.add(row)
+        self.cascade(self.recent)
+
+    def on_page(self, *_):
+        if self.stack.get_visible_child_name() == "shell" and not self.guide_shown:
+            self.guide_shown = True
+            self.cascade(self.guide)
+
+    # ---- comandi recenti, in diretta ----------------------------------------
+
+    def command_started(self, tab, event_id, command):
+        old = self.recent_rows.pop(command, None)
+        if old is not None:
+            self.forget(old)
+            old.destroy()
+        row = CommandRow(self, command, "recent")
+        row.event_id = event_id
+        row.tab_id = tab.tab_id
+        row.set_state("run")
+        self.recent_rows[command] = row
+        self.rows_by_event[event_id] = row
+        self.recent.prepend(row)
+        row.appear(flash=True)
+        rows = self.recent.get_children()
+        for extra in rows[RECENT_LIMIT:]:
+            self.recent_rows.pop(extra.command, None)
+            self.forget(extra)
+            extra.destroy()
+
+    def command_finished(self, event_id, status, duration):
+        row = self.rows_by_event.pop(event_id, None)
+        if row is None:
+            return
+        note = format_duration(duration) if duration >= 1 else ""
+        if status == 0:
+            row.set_state("ok", note, row.command.strip())
+        else:
+            text = f"uscita {status}" + (f" · {note}" if note else "")
+            row.set_state("bad", text, f"{row.command.strip()} — uscita {status}")
+
+    def tab_closed(self, tab):
+        """I comandi rimasti a metà in una scheda chiusa smettono di girare."""
+        for event_id, row in list(self.rows_by_event.items()):
+            if row.tab_id == tab.tab_id:
+                row.set_state("idle")
+                del self.rows_by_event[event_id]
+
+    def forget(self, row):
+        if row.event_id is not None:
+            self.rows_by_event.pop(row.event_id, None)
+
+    # ---- preferiti ----------------------------------------------------------
+
+    def on_new_favorite(self, *_):
+        command = self.new_favorite.get_text().strip()
+        if not command:
+            return
+        self.new_favorite.set_text("")
+        if self.app.is_favorite(command):
+            for row in self.favorites.get_children():
+                if row.command == command:
+                    play_class(row, "nuovo", 1500)
+        else:
+            self.app.toggle_favorite(command)
+
+    def favorites_changed(self, command, added):
+        if added:
+            row = CommandRow(self, command, "favorite")
+            self.favorites.add(row)
+            row.appear(flash=True)
+        else:
+            for row in self.favorites.get_children():
+                if row.command == command:
+                    row.vanish()
+        for row in self.recent.get_children() + self.ai_list.get_children():
+            if row.command == command:
+                row.update_star()
+
+    # ---- assistente AI ------------------------------------------------------
+
+    def on_ai_ask(self, *_):
+        question = self.ai_entry.get_text().strip()
+        if not question:
+            return
+        if not ai_ready(self.app.ai_config):
+            self.app.open_ai_settings(self.owner)
+            return
+        self.ai_entry.set_text("")
+        asked = QuestionRow(question)
+        self.ai_list.prepend(asked)
+        asked.appear(flash=True)
+        config = dict(self.app.ai_config)
+
+        def work():
+            try:
+                result = (True, ai_ask(config, question))
+            except AIError as error:
+                result = (False, str(error))
+            except Exception as error:   # niente deve far cadere la finestra
+                result = (False, f"Errore inatteso: {error}")
+            GLib.idle_add(self.on_ai_answer, asked, *result)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_ai_answer(self, asked, ok, text):
+        if asked.get_parent() is None:      # la finestra è stata chiusa nel frattempo
+            return False
+        if not ok:
+            asked.finish(text, error=True)
+            return False
+        suggestions = parse_suggestions(text)
+        if not suggestions:
+            asked.finish(text.strip()[:600] or "Nessuna risposta.")
+            return False
+        asked.finish()
+        index = asked.get_index()
+        for offset, (command, why) in enumerate(suggestions):
+            row = CommandRow(self, command, "ai", why)
+            self.ai_list.insert(row, index + 1 + offset)
+            row.appear(delay=140 * offset + 1, flash=True)
+        return False
+
+
+# --------------------------------------------------------------------------
+# Una scheda: un terminale con dentro la shell
+# --------------------------------------------------------------------------
+
+
+class Tab(Gtk.ScrolledWindow):
+    def __init__(self, window, tab_id, directory=None):
+        super().__init__()
+        self.owner = window
+        self.tab_id = tab_id
+        self.child_pid = None
+        self.title = TITLE
+        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.set_propagate_natural_width(True)
+        self.set_propagate_natural_height(True)
+        self.get_style_context().add_class("scheda")
+
+        term = self.term = Vte.Terminal()
+        term.set_size(100, 30)
+        term.set_font(terminal_font())
+        term.set_scrollback_lines(10000)
+        term.set_scroll_on_keystroke(True)
+        term.set_scroll_on_output(False)
+        term.set_mouse_autohide(True)
+        term.set_audible_bell(False)
+        term.set_bold_is_bright(False)
+        term.set_allow_hyperlink(True)
+        term.set_cursor_shape(Vte.CursorShape.IBEAM)
+        try:
+            regex = Vte.Regex.new_for_match(URL_PATTERN, -1, PCRE2_MULTILINE)
+            tag = term.match_add_regex(regex, 0)
+            term.match_set_cursor_name(tag, "pointer")
+        except Exception:
+            pass
+        term.connect("window-title-changed", self.on_title)
+        term.connect("child-exited", self.on_child_exited)
+        term.connect("key-press-event", window.on_key)
+        term.connect("button-press-event", window.on_button)
+        self.add(term)
+
+        # L'etichetta della scheda: rotellina mentre gira un comando, nome, chiusura.
+        self.header = Gtk.Box(spacing=6)
+        self.spinner = Gtk.Spinner()
+        self.spinner.set_no_show_all(True)
+        self.header.pack_start(self.spinner, False, False, 0)
+        self.label = Gtk.Label(label="~")
+        self.label.set_ellipsize(Pango.EllipsizeMode.START)
+        self.label.set_width_chars(8)
+        self.label.set_max_width_chars(22)
+        self.header.pack_start(self.label, True, True, 0)
+        close = icon_button("window-close-symbolic", "Chiudi la scheda (Ctrl+Maiusc+W)")
+        close.connect("clicked", lambda *_: window.close_tab(self, ask=True))
+        self.header.pack_start(close, False, False, 0)
+        self.header.show_all()
+
+        self.apply_theme(current_theme())
+        self.start_shell(directory)
+
+    # ---- la shell dentro la scheda -------------------------------------------
+
+    def start_shell(self, directory):
+        argv = find_shell()
+        if not argv:
+            self.term.feed(
+                "Non trovo il comando «conchiglia».\r\n"
+                "Dovrebbe stare in ~/.local/bin/conchiglia.\r\n".encode())
+            return
+        if not directory or not os.path.isdir(directory):
+            directory = os.path.expanduser("~")
+        app = self.owner.get_application()
+        env = [f"CONCHIGLIA_SCHEDA={self.tab_id}"]
+        if app.socket_path:
+            env.append(f"CONCHIGLIA_EVENTI={app.socket_path}")
+        try:
+            self.term.spawn_async(
+                Vte.PtyFlags.DEFAULT, directory, argv, env,
+                GLib.SpawnFlags.DEFAULT, None, None, -1, None,
+                self.on_spawned)
+        except Exception as error:
+            self.term.feed(f"Non riesco ad avviare la shell: {error}\r\n".encode())
+
+    def on_spawned(self, term, pid, error, *_):
+        if error is not None or pid in (None, -1):
+            message = error.message if error is not None else "errore sconosciuto"
+            self.term.feed(f"Non riesco ad avviare la shell: {message}\r\n".encode())
+            return
+        self.child_pid = pid
+
+    def on_child_exited(self, term, status):
+        self.child_pid = None
+        GLib.idle_add(lambda: self.owner.close_tab(self) or False)
+
+    def command_running(self):
+        """Vero se in primo piano c'è un comando e non la shell in attesa."""
+        if not self.child_pid:
+            return False
+        try:
+            return os.tcgetpgrp(self.term.get_pty().get_fd()) != self.child_pid
+        except Exception:
+            return False
+
+    def directory(self):
+        """La cartella in cui si trova adesso la shell di questa scheda."""
+        try:
+            return os.readlink(f"/proc/{self.child_pid}/cwd")
+        except (OSError, TypeError):
+            return None
+
+    def set_busy(self, busy):
+        self.spinner.set_visible(busy)
+        if busy:
+            self.spinner.start()
+        else:
+            self.spinner.stop()
+
+    # ---- aspetto ---------------------------------------------------------------
+
+    def apply_theme(self, name):
+        theme = THEMES.get(name, THEMES[DEFAULT_THEME])
+        term = self.term
+        term.set_colors(rgba(theme["fg"]), rgba(theme["bg"]),
+                        [rgba(c) for c in theme["palette"]])
+        term.set_color_cursor(rgba(theme["cursor"]))
+        term.set_color_cursor_foreground(rgba(theme["bg"]))
+        term.set_color_highlight(rgba(theme["select"]))
+        term.set_color_highlight_foreground(rgba(theme["palette"][15]))
+
+    def on_title(self, term):
+        self.title = term.get_window_title() or TITLE
+        short = self.title
+        if short.endswith(" · conchiglia"):
+            short = short[:-len(" · conchiglia")]
+        self.label.set_text(short or "~")
+        self.header.set_tooltip_text(self.title)
+        self.owner.tab_title_changed(self)
+
+    def zoom(self, factor):
+        scale = 1.0 if factor is None else self.term.get_font_scale() * factor
+        self.term.set_font_scale(min(3.0, max(0.5, scale)))
+
+
+# --------------------------------------------------------------------------
+# La finestra: barra, schede e pannello
+# --------------------------------------------------------------------------
+
+
+class Window(Gtk.ApplicationWindow):
+    def __init__(self, app, directory=None):
+        super().__init__(application=app, title=TITLE)
+        self.get_style_context().add_class("conchiglia")
+        self.panel_widened = 0     # di quanti punti il pannello ha allargato la finestra
+
+        self.bar = Gtk.HeaderBar(show_close_button=True, title=TITLE)
+        self.bar.get_style_context().add_class("conchiglia")
+        new_tab = icon_button("tab-new-symbolic", "Nuova scheda (Ctrl+Maiusc+T)")
+        new_tab.connect("clicked", lambda *_: self.new_tab())
+        self.bar.pack_start(new_tab)
+        self.panel_button = Gtk.ToggleButton()
+        self.panel_button.set_image(Gtk.Image.new_from_icon_name(
+            "view-list-symbolic", Gtk.IconSize.BUTTON))
+        self.panel_button.set_relief(Gtk.ReliefStyle.NONE)
+        self.panel_button.set_tooltip_text("Pannello dei comandi (F9)")
+        self.panel_button.set_focus_on_click(False)
+        self.bar.pack_end(self.panel_button)
+        self.set_titlebar(self.bar)
+
+        self.notebook = Gtk.Notebook()
+        self.notebook.set_show_border(False)
+        self.notebook.set_scrollable(True)
+        self.notebook.set_show_tabs(False)
+        self.notebook.get_style_context().add_class("schede")
+        self.notebook.connect("switch-page", self.on_switch_page)
+        self.notebook.connect("page-removed", self.on_page_count)
+        self.notebook.connect("page-added", self.on_page_count)
+
+        self.panel = Panel(self)
+        self.panel_revealer = Gtk.Revealer()
+        self.panel_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_LEFT)
+        self.panel_revealer.set_transition_duration(260)
+        self.panel_revealer.add(self.panel)
+
+        body = Gtk.Box()
+        body.pack_start(self.notebook, True, True, 0)
+        body.pack_start(self.panel_revealer, False, False, 0)
+        self.add(body)
+
+        self.panel_button.connect("toggled", self.on_panel_toggled)
+        self.connect("delete-event", self.on_delete)
+        self.new_tab(directory or os.path.expanduser("~"))
+        if app.state.get("pannello", True):
+            # Si apre un attimo dopo la finestra, così si vede entrare.
+            GLib.timeout_add(350, lambda: self.panel_button.set_active(True) or False)
+
+    # ---- schede --------------------------------------------------------------
+
+    def tabs(self):
+        return [self.notebook.get_nth_page(i)
+                for i in range(self.notebook.get_n_pages())]
+
+    def current_tab(self):
+        index = self.notebook.get_current_page()
+        return self.notebook.get_nth_page(index) if index >= 0 else None
+
+    def new_tab(self, directory=None):
+        app = self.get_application()
+        current = self.current_tab()
+        if directory is None and current is not None:
+            directory = current.directory()
+        tab = Tab(self, app.register_tab(), directory)
+        app.tabs[tab.tab_id] = tab
+        tab.show_all()
+        index = self.notebook.append_page(tab, tab.header)
+        self.notebook.set_tab_reorderable(tab, True)
+        self.notebook.child_set_property(tab, "tab-expand", True)
+        self.notebook.set_current_page(index)
+        tab.term.grab_focus()
+        return tab
+
+    def close_tab(self, tab, ask=False):
+        if tab not in self.tabs():
+            return
+        if ask and tab.command_running() and not self.confirm(
+                "In questa scheda c'è un comando ancora in esecuzione",
+                "Chiudendo la scheda il comando viene interrotto."):
+            return
+        self.get_application().tabs.pop(tab.tab_id, None)
+        self.panel.tab_closed(tab)
+        self.notebook.remove_page(self.notebook.page_num(tab))
+        tab.destroy()
+        if self.notebook.get_n_pages() == 0:
+            self.destroy()
+
+    def on_page_count(self, *_):
+        self.notebook.set_show_tabs(self.notebook.get_n_pages() > 1)
+
+    def on_switch_page(self, notebook, tab, index):
+        self.set_window_title(tab.title)
+        # La scheda che arriva compare in dissolvenza.
+        play_class(tab, "appare", 260)
+        GLib.idle_add(lambda: tab.term.grab_focus() or False)
+
+    def tab_title_changed(self, tab):
+        if tab is self.current_tab():
+            self.set_window_title(tab.title)
+
+    def set_window_title(self, title):
+        self.bar.set_title(title)
+        self.set_title(title)
+
+    def step_tab(self, step):
+        count = self.notebook.get_n_pages()
+        if count > 1:
+            self.notebook.set_current_page(
+                (self.notebook.get_current_page() + step) % count)
+
+    def focus_terminal(self):
+        tab = self.current_tab()
+        if tab is not None:
+            tab.term.grab_focus()
+
+    # ---- comandi dal pannello --------------------------------------------------
+
+    def insert_command(self, command):
+        """Scrive il comando nella riga della shell, senza eseguirlo."""
+        tab = self.current_tab()
+        if tab is None or not tab.child_pid:
+            return False
+        if tab.command_running():
+            self.refuse()
+            return False
+        tab.term.paste_text(command)
+        tab.term.grab_focus()
+        return True
+
+    def run_command(self, command):
+        """Svuota la riga, scrive il comando e lo esegue."""
+        tab = self.current_tab()
+        if tab is None or not tab.child_pid:
+            return False
+        if tab.command_running():
+            self.refuse()
+            return False
+        tab.term.feed_child(b"\x05\x15")   # fine riga, poi cancella tutto
+        tab.term.paste_text(command.strip("\n"))
+        tab.term.feed_child(b"\r")
+        tab.term.grab_focus()
+        return True
+
+    def refuse(self):
+        """Sta girando un comando: la riga della shell non è libera."""
+        play_class(self.panel, "occupato", 500)
+        self.get_window().beep()
+
+    def on_shell_event(self, tab, message):
+        kind = message.get("t")
+        event_id = str(message.get("id", ""))
+        if kind == "start":
+            tab.set_busy(True)
+            self.panel.command_started(tab, event_id, str(message.get("cmd", "")))
+        elif kind == "end":
+            tab.set_busy(False)
+            try:
+                status = int(message.get("status", 0))
+                duration = float(message.get("dur", 0))
+            except (TypeError, ValueError):
+                status, duration = 0, 0.0
+            self.panel.command_finished(event_id, status, duration)
+
+    # ---- pannello ---------------------------------------------------------------
+
+    def free_size(self):
+        """Vero se la finestra può cambiare larghezza da sola (non è a tutto schermo o affiancata)."""
+        surface = self.get_window()
+        if surface is None:
+            return False
+        fixed = (Gdk.WindowState.MAXIMIZED | Gdk.WindowState.FULLSCREEN
+                 | Gdk.WindowState.TILED)
+        return not surface.get_state() & fixed
+
+    def on_panel_toggled(self, button):
+        shown = button.get_active()
+        if shown:
+            # La finestra si allarga, così il terminale non si restringe.
+            if not self.panel_widened and self.free_size():
+                extra = max(PANEL_WIDTH, self.panel.get_preferred_width()[1])
+                width, height = self.get_size()
+                self.resize(width + extra, height)
+                self.panel_widened = extra
+            self.panel_revealer.set_reveal_child(True)
+            self.panel.seed()
+        else:
+            self.panel_revealer.set_reveal_child(False)
+            self.focus_terminal()
+            GLib.timeout_add(self.panel_revealer.get_transition_duration() + 40,
+                             self.narrow_after_hide)
+        app = self.get_application()
+        if app.state.get("pannello", True) != shown:
+            app.state["pannello"] = shown
+            save_state(app.state)
+
+    def narrow_after_hide(self):
+        if (self.panel_widened and not self.panel_button.get_active()
+                and self.free_size()):
+            width, height = self.get_size()
+            self.resize(max(300, width - self.panel_widened), height)
+        if not self.panel_button.get_active():
+            self.panel_widened = 0
+        return False
+
+    # ---- chiusura -----------------------------------------------------------------
+
+    def confirm(self, text, detail):
+        dialog = Gtk.MessageDialog(
+            transient_for=self, modal=True,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.NONE, text=text)
+        dialog.format_secondary_text(detail)
+        dialog.add_button("Annulla", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Chiudi lo stesso", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        answer = dialog.run()
+        dialog.destroy()
+        return answer == Gtk.ResponseType.OK
+
+    def on_delete(self, *_):
+        busy = [tab for tab in self.tabs() if tab.command_running()]
+        if busy and not self.confirm(
+                "C'è un comando ancora in esecuzione",
+                "Chiudendo la finestra il comando viene interrotto."):
+            return True
+        app = self.get_application()
+        for tab in self.tabs():
+            app.tabs.pop(tab.tab_id, None)
+        return False
+
+    # ---- tastiera e mouse -----------------------------------------------------------
+
+    def on_key(self, term, event):
+        ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
+        alt = bool(event.state & Gdk.ModifierType.MOD1_MASK)
+        key = Gdk.keyval_name(Gdk.keyval_to_lower(event.keyval)) or ""
+        tab = self.current_tab()
+        if key == "F11":
+            if self.get_window().get_state() & Gdk.WindowState.FULLSCREEN:
+                self.unfullscreen()
+            else:
+                self.fullscreen()
+            return True
+        if key == "F9":
+            self.panel_button.set_active(not self.panel_button.get_active())
+            return True
+        if alt and not ctrl and key in "123456789" and len(key) == 1:
+            if int(key) <= self.notebook.get_n_pages():
+                self.notebook.set_current_page(int(key) - 1)
+            return True
+        if not ctrl:
+            return False
+        if key in ("Page_Up", "Page_Down"):
+            self.step_tab(-1 if key == "Page_Up" else 1)
+            return True
+        if shift and key == "c":
+            term.copy_clipboard_format(Vte.Format.TEXT)
+            return True
+        if shift and key == "v":
+            term.paste_clipboard()
+            return True
+        if shift and key == "t":
+            self.new_tab()
+            return True
+        if shift and key == "w":
+            self.close_tab(tab, ask=True)
+            return True
+        if shift and key == "n":
+            self.get_application().new_window()
+            return True
+        if key in ("plus", "equal", "KP_Add"):
+            tab.zoom(1.1)
+            return True
+        if key in ("minus", "KP_Subtract"):
+            tab.zoom(1 / 1.1)
+            return True
+        if key in ("0", "KP_0"):
+            tab.zoom(None)
+            return True
+        return False
+
+    def on_button(self, term, event):
+        if event.type != Gdk.EventType.BUTTON_PRESS:
+            return False
+        if event.button == 1 and event.state & Gdk.ModifierType.CONTROL_MASK:
+            link = term.hyperlink_check_event(event)
+            if not link:
+                link, _tag = term.match_check_event(event)
+            if link:
+                try:
+                    Gtk.show_uri_on_window(self, link, event.time)
+                except GLib.Error:
+                    pass
+                return True
+            return False
+        if event.button != 3:
+            return False
+        menu = Gtk.Menu()
+        panel_shown = self.panel_button.get_active()
+        entries = (
+            ("Copia", term.get_has_selection(),
+             lambda *_: term.copy_clipboard_format(Vte.Format.TEXT)),
+            ("Incolla", True, lambda *_: term.paste_clipboard()),
+            None,
+            ("Nuova scheda", True, lambda *_: self.new_tab()),
+            ("Nuova finestra", True,
+             lambda *_: self.get_application().new_window()),
+            None,
+            ("Nascondi i comandi" if panel_shown else "Mostra i comandi", True,
+             lambda *_: self.panel_button.set_active(not panel_shown)),
+        )
+        for entry in entries:
+            if entry is None:
+                menu.append(Gtk.SeparatorMenuItem())
+                continue
+            label, enabled, action = entry
+            item = Gtk.MenuItem(label=label)
+            item.set_sensitive(enabled)
+            item.connect("activate", action)
+            menu.append(item)
+        menu.attach_to_widget(term)
+        menu.show_all()
+        menu.popup_at_pointer(event)
+        return True
+
+
+# --------------------------------------------------------------------------
+# Le impostazioni dell'assistente AI
+# --------------------------------------------------------------------------
+
+
+class AISettings(Gtk.Dialog):
+    def __init__(self, parent, config):
+        super().__init__(title="Assistente AI", transient_for=parent, modal=True)
+        self.add_button("Annulla", Gtk.ResponseType.CANCEL)
+        self.add_button("Salva", Gtk.ResponseType.OK)
+        self.set_default_response(Gtk.ResponseType.OK)
+        self.set_default_size(520, -1)
+        self.loading = False
+
+        grid = Gtk.Grid(column_spacing=12, row_spacing=10)
+        grid.set_border_width(16)
+        self.get_content_area().add(grid)
+
+        def field(row, text, widget):
+            label = Gtk.Label(label=text, xalign=1)
+            label.get_style_context().add_class("dim-label")
+            grid.attach(label, 0, row, 1, 1)
+            widget.set_hexpand(True)
+            grid.attach(widget, 1, row, 1, 1)
+
+        self.provider = Gtk.ComboBoxText()
+        for provider in PROVIDERS:
+            self.provider.append(provider[0], provider[1])
+        field(0, "Fornitore", self.provider)
+
+        self.base_url = Gtk.Entry()
+        self.base_url.set_placeholder_text("https://…/v1")
+        field(1, "Indirizzo", self.base_url)
+
+        self.key = Gtk.Entry()
+        self.key.set_visibility(False)
+        self.key.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+        self.key.set_icon_from_icon_name(Gtk.EntryIconPosition.SECONDARY,
+                                         "view-reveal-symbolic")
+        self.key.set_icon_tooltip_text(Gtk.EntryIconPosition.SECONDARY,
+                                       "Mostra o nascondi la chiave")
+        self.key.connect("icon-press", lambda entry, *_: entry.set_visibility(
+            not entry.get_visibility()))
+        field(2, "Chiave", self.key)
+        self.key_hint = Gtk.Label(xalign=0)
+        self.key_hint.get_style_context().add_class("dim-label")
+        self.key_hint.set_line_wrap(True)
+        grid.attach(self.key_hint, 1, 3, 1, 1)
+
+        models = Gtk.Box(spacing=6)
+        self.model = Gtk.ComboBoxText.new_with_entry()
+        self.model.get_child().set_placeholder_text("nome del modello")
+        self.model.get_child().set_activates_default(True)
+        models.pack_start(self.model, True, True, 0)
+        self.load_button = Gtk.Button(label="Elenco")
+        self.load_button.set_tooltip_text(
+            "Chiede al fornitore l'elenco dei modelli: serve anche a provare la chiave")
+        self.load_button.connect("clicked", self.on_load_models)
+        models.pack_start(self.load_button, False, False, 0)
+        field(4, "Modello", models)
+
+        self.status = Gtk.Label(xalign=0)
+        self.status.set_line_wrap(True)
+        self.status.set_max_width_chars(48)
+        grid.attach(self.status, 1, 5, 1, 1)
+
+        note = Gtk.Label(xalign=0)
+        note.set_line_wrap(True)
+        note.set_max_width_chars(60)
+        note.get_style_context().add_class("dim-label")
+        note.set_text(
+            "La chiave resta su questo computer, nel file "
+            "~/.config/conchiglia/ai.json che puoi leggere solo tu. "
+            "All'AI viene mandata soltanto la domanda che scrivi: né la "
+            "cronologia, né i nomi dei tuoi file. I comandi proposti non "
+            "partono mai da soli.")
+        grid.attach(note, 0, 6, 2, 1)
+
+        self.provider.connect("changed", self.on_provider)
+        self.provider.set_active_id(
+            provider_info(config.get("provider") or "anthropic")[0])
+        if config.get("base_url"):
+            self.base_url.set_text(config["base_url"])
+        if config.get("model"):
+            self.model.get_child().set_text(config["model"])
+        self.key.set_text(config.get("key", ""))
+        self.show_all()
+
+    def on_provider(self, *_):
+        _id, _name, _kind, base, variable, model = provider_info(
+            self.provider.get_active_id())
+        self.base_url.set_text(base)
+        self.model.remove_all()
+        self.model.get_child().set_text(model)
+        self.status.set_text("")
+        if not variable:
+            self.key_hint.set_text("Per i servizi sul tuo computer la chiave può restare vuota.")
+        elif os.environ.get(variable):
+            self.key_hint.set_text(
+                f"Se la lasci vuota uso la variabile {variable}, che è già impostata.")
+        else:
+            self.key_hint.set_text(
+                f"Incolla qui la chiave, oppure lasciala vuota e imposta la variabile {variable}.")
+
+    def result(self):
+        return {
+            "provider": self.provider.get_active_id() or "custom",
+            "base_url": self.base_url.get_text().strip(),
+            "model": self.model.get_child().get_text().strip(),
+            "key": self.key.get_text().strip(),
+        }
+
+    def on_load_models(self, *_):
+        if self.loading:
+            return
+        self.loading = True
+        self.load_button.set_sensitive(False)
+        self.status.set_text("Chiedo l'elenco dei modelli…")
+        config = self.result()
+
+        def work():
+            try:
+                outcome = (True, ai_models(config))
+            except AIError as error:
+                outcome = (False, str(error))
+            except Exception as error:
+                outcome = (False, f"Errore inatteso: {error}")
+            GLib.idle_add(self.on_models, *outcome)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_models(self, ok, value):
+        self.loading = False
+        if not self.get_visible():
+            return False
+        self.load_button.set_sensitive(True)
+        if not ok:
+            self.status.set_text(value)
+            return False
+        current = self.model.get_child().get_text().strip()
+        self.model.remove_all()
+        for name in value:
+            self.model.append_text(name)
+        if not current and value:
+            current = value[0]
+        self.model.get_child().set_text(current)
+        self.status.set_text(f"La chiave funziona: {len(value)} modelli disponibili."
+                             if value else "Nessun modello in elenco.")
+        return False
+
+
+# --------------------------------------------------------------------------
+# Il programma
+# --------------------------------------------------------------------------
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        flags = getattr(Gio.ApplicationFlags, "DEFAULT_FLAGS",
+                        Gio.ApplicationFlags.FLAGS_NONE)
+        super().__init__(application_id=APP_ID, flags=flags)
+        self.css = Gtk.CssProvider()
+        self.monitor = None
+        self.state = {}
+        self.favorites = []
+        self.ai_config = {}
+        self.tabs = {}              # numero della scheda → scheda
+        self.last_tab_id = 0
+        self.socket = None
+        self.socket_path = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        settings = Gtk.Settings.get_default()
+        if settings is not None:
+            settings.set_property("gtk-application-prefer-dark-theme", True)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), self.css,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)  # sopra lo stile proprio di VTE
+        self.load_css(current_theme())
+        self.state = load_state()
+        self.favorites = read_commands(os.path.join(config_dir(), "preferiti"))
+        self.ai_config = load_ai_config()
+        self.open_socket()
+        # Quando nella shell si scrive «tema nome», la finestra cambia colore con lei.
+        try:
+            os.makedirs(config_dir(), exist_ok=True)
+            self.monitor = Gio.File.new_for_path(theme_file()).monitor_file(
+                Gio.FileMonitorFlags.NONE, None)
+            self.monitor.connect("changed", self.on_theme_changed)
+        except (OSError, GLib.Error):
+            self.monitor = None
+
+    def do_activate(self):
+        self.new_window()
+
+    def do_shutdown(self):
+        if self.socket is not None:
+            self.socket.close()
+            try:
+                os.unlink(self.socket_path)
+            except OSError:
+                pass
+        Gtk.Application.do_shutdown(self)
+
+    def new_window(self):
+        window = Window(self)
+        window.show_all()
+        window.present()
+
+    def register_tab(self):
+        self.last_tab_id += 1
+        return self.last_tab_id
+
+    # ---- quello che le shell raccontano ---------------------------------------
+
+    def open_socket(self):
+        """L'indirizzo a cui le shell delle schede dicono che cosa stanno eseguendo."""
+        folder = os.path.join(GLib.get_user_runtime_dir(), "conchiglia")
+        try:
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            for name in os.listdir(folder):   # avanzi di finestre chiuse male
+                match = re.fullmatch(r"eventi-(\d+)\.sock", name)
+                if match and not os.path.exists(f"/proc/{match.group(1)}"):
+                    os.unlink(os.path.join(folder, name))
+            path = os.path.join(folder, f"eventi-{os.getpid()}.sock")
+            if os.path.exists(path):
+                os.unlink(path)
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            sock.bind(path)
+            os.chmod(path, 0o600)
+            sock.setblocking(False)
+        except OSError:
+            return
+        self.socket, self.socket_path = sock, path
+        GLib.io_add_watch(sock.fileno(), GLib.IO_IN, self.on_socket)
+
+    def on_socket(self, *_):
+        while True:
+            try:
+                data = self.socket.recv(65536)
+            except (BlockingIOError, InterruptedError):
+                break
+            except OSError:
+                return False
+            try:
+                message = json.loads(data.decode("utf-8", "replace"))
+                tab = self.tabs.get(int(message.get("tab", 0)))
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if tab is not None and isinstance(tab.owner, Window):
+                tab.owner.on_shell_event(tab, message)
+        return True
+
+    # ---- preferiti ---------------------------------------------------------------
+
+    def is_favorite(self, command):
+        return command in self.favorites
+
+    def toggle_favorite(self, command):
+        added = command not in self.favorites
+        if added:
+            self.favorites.append(command)
+        else:
+            self.favorites.remove(command)
+        write_commands(os.path.join(config_dir(), "preferiti"), self.favorites)
+        for window in self.get_windows():
+            if isinstance(window, Window):
+                window.panel.favorites_changed(command, added)
+
+    # ---- assistente AI ---------------------------------------------------------------
+
+    def open_ai_settings(self, parent):
+        dialog = AISettings(parent, self.ai_config)
+        if dialog.run() == Gtk.ResponseType.OK:
+            self.ai_config = dialog.result()
+            try:
+                save_ai_config(self.ai_config)
+            except OSError as error:
+                message = Gtk.MessageDialog(
+                    transient_for=parent, modal=True,
+                    message_type=Gtk.MessageType.ERROR,
+                    buttons=Gtk.ButtonsType.CLOSE,
+                    text="Non riesco a salvare le impostazioni dell'AI")
+                message.format_secondary_text(str(error))
+                message.run()
+                message.destroy()
+        dialog.destroy()
+
+    # ---- aspetto -------------------------------------------------------------------
+
+    def load_css(self, name):
+        theme = THEMES.get(name, THEMES[DEFAULT_THEME])
+        bg, fg, accent, panel = (theme[k] for k in ("bg", "fg", "accent", "panel"))
+        green, red = theme["palette"][2], theme["palette"][1]
+        css = f"""
+        @keyframes dissolvenza {{
+            from {{ opacity: 0; }}
+            to   {{ opacity: 1; }}
+        }}
+        @keyframes arrivo {{
+            from {{ background-color: alpha({accent}, 0.45); }}
+            to   {{ background-color: alpha({accent}, 0); }}
+        }}
+        @keyframes rifiuto {{
+            from {{ background-color: alpha({red}, 0.30); }}
+            to   {{ background-color: {panel}; }}
+        }}
+
+        window.conchiglia, window.conchiglia .scheda {{
+            background-color: {bg};
+        }}
+        headerbar.conchiglia {{
+            background: {bg};
+            border: none;
+            box-shadow: none;
+            min-height: 38px;
+        }}
+        headerbar.conchiglia .title {{
+            color: {accent};
+            font-weight: bold;
+        }}
+        headerbar.conchiglia button {{
+            color: {fg};
+        }}
+        headerbar.conchiglia button:checked {{
+            color: {accent};
+            background: alpha({accent}, 0.14);
+            box-shadow: none;
+            border-color: transparent;
+        }}
+        window.conchiglia vte-terminal {{
+            padding: 4px 14px 12px 14px;
+        }}
+        .scheda.appare {{
+            animation: dissolvenza 260ms ease-out;
+        }}
+
+        notebook.schede, notebook.schede > stack {{
+            background: {bg};
+        }}
+        notebook.schede > header {{
+            background: {bg};
+            border: none;
+            box-shadow: none;
+            padding: 0 8px 4px 8px;
+        }}
+        notebook.schede > header tabs {{
+            margin: 0;
+        }}
+        notebook.schede > header tab {{
+            color: alpha({fg}, 0.55);
+            background: none;
+            border: none;
+            box-shadow: none;
+            border-radius: 8px;
+            margin: 0 2px;
+            padding: 2px 6px 2px 12px;
+            min-height: 26px;
+            transition: background-color 220ms ease, color 220ms ease;
+        }}
+        notebook.schede > header tab:hover {{
+            background: alpha({fg}, 0.07);
+        }}
+        notebook.schede > header tab:checked {{
+            color: {accent};
+            background: alpha({accent}, 0.14);
+        }}
+        notebook.schede > header tab button {{
+            min-height: 20px;
+            min-width: 20px;
+            padding: 0;
+            color: alpha({fg}, 0.6);
+        }}
+
+        .pannello {{
+            background-color: {panel};
+            border-left: 1px solid alpha({fg}, 0.08);
+        }}
+        .pannello.occupato {{
+            animation: rifiuto 500ms ease-out;
+        }}
+        .pannello list {{
+            background: transparent;
+        }}
+        .pannello row {{
+            padding: 0;
+            margin: 1px 6px;
+            border-radius: 8px;
+            transition: background-color 160ms ease;
+        }}
+        .pannello row:hover {{
+            background-color: alpha({fg}, 0.07);
+        }}
+        .pannello row.nuovo {{
+            animation: arrivo 1500ms ease-out;
+        }}
+        .pannello .entra {{
+            animation: dissolvenza 600ms ease-out;
+        }}
+        .pannello .comando {{
+            font-family: monospace;
+            color: {fg};
+        }}
+        .pannello .nota {{
+            color: alpha({fg}, 0.5);
+            font-size: smaller;
+        }}
+        .pannello .domanda {{
+            font-style: italic;
+            color: alpha({fg}, 0.85);
+        }}
+        .pannello .errore {{ color: {red}; }}
+        .pannello .idle {{ color: alpha({fg}, 0.35); }}
+        .pannello .ok   {{ color: {green}; }}
+        .pannello .bad  {{ color: {red}; }}
+        .pannello spinner {{ color: {accent}; }}
+        .pannello .azioni {{
+            opacity: 0;
+            transition: opacity 200ms ease;
+        }}
+        .pannello row:hover .azioni {{
+            opacity: 1;
+        }}
+        .pannello .azioni button {{
+            min-height: 24px;
+            min-width: 24px;
+            padding: 2px;
+            color: alpha({fg}, 0.75);
+        }}
+        .pannello .azioni button:hover {{
+            color: {accent};
+        }}
+        .pannello stackswitcher button {{
+            min-height: 26px;
+            min-width: 0;
+            padding: 2px 4px;
+        }}
+        .pannello stackswitcher button:checked {{
+            color: {accent};
+        }}
+        """
+        self.css.load_from_data(css.encode())
+
+    def on_theme_changed(self, *_):
+        name = current_theme()
+        self.load_css(name)
+        for tab in self.tabs.values():
+            tab.apply_theme(name)
+
+
+def main():
+    # Lo stesso nome per programma e finestra: così il desktop sa che icona mostrare.
+    GLib.set_prgname(APP_ID)
+    GLib.set_application_name(TITLE)
+    return App().run(sys.argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

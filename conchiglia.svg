@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="sfondo" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c2540"/>
+      <stop offset="1" stop-color="#0b0f1a"/>
+    </linearGradient>
+    <linearGradient id="costa" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5ad2ff"/>
+      <stop offset="1" stop-color="#a078ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#sfondo)"/>
+  <rect x="8.75" y="8.75" width="110.5" height="110.5" rx="25.25" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="1.5"/>
+  <g fill="url(#costa)" stroke="#0e1322" stroke-width="2.5">
+    <ellipse cx="64" cy="61" rx="10" ry="35" transform="rotate(-48 64 96)"/>
+    <ellipse cx="64" cy="61" rx="10" ry="35" transform="rotate(48 64 96)"/>
+    <ellipse cx="64" cy="61" rx="10" ry="35" transform="rotate(-32 64 96)"/>
+    <ellipse cx="64" cy="61" rx="10" ry="35" transform="rotate(32 64 96)"/>
+    <ellipse cx="64" cy="61" rx="10" ry="35" transform="rotate(-16 64 96)"/>
+    <ellipse cx="64" cy="61" rx="10" ry="35" transform="rotate(16 64 96)"/>
+    <ellipse cx="64" cy="61" rx="10" ry="35"/>
+  </g>
+  <path d="M46 93 h36 l-6 12 h-24 z" fill="#a078ff" stroke="#0e1322" stroke-width="2.5" stroke-linejoin="round"/>
+</svg>

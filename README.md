@@ -1,0 +1,150 @@
+# Conchiglia 🐚
+
+A small, friendly Unix shell with its own window: tabs, a side panel of commands, soft animations, and an optional AI helper that works with **your own API key from any provider**.
+
+*Conchiglia* is Italian for "seashell".
+
+![Conchiglia window with two tabs and the command panel](docs/screenshot.png)
+
+Conchiglia is two Python files with no third-party Python packages:
+
+| File | What it is |
+|---|---|
+| `conchiglia.py` | The shell itself. Runs in any terminal. Standard library only. |
+| `conchiglia_app.py` | The window: a standalone program (GTK 3 + VTE) that runs the shell directly, so you never open another terminal first. |
+
+> **Status:** early (0.1) and built for fun. It is a comfortable interactive shell, not a replacement for bash scripts — see [Limitations](#limitations).
+
+## Features
+
+**The shell**
+
+- Syntax highlighting while you type, and grey autosuggestions from your history (press → to accept).
+- Tab completion for commands, files, directories and `$VARIABLES`.
+- Prefix history search with ↑ / ↓, multi-line editing, bracketed paste.
+- Pipes, redirections (`>`, `>>`, `<`, `2>`, `&>`, `2>&1`), `&&`, `||`, `;`, background jobs with `&`.
+- `$VAR`, `${VAR}`, `$(command)`, `$((arithmetic))`, `~`, globbing including `**`.
+- Job control: Ctrl-Z, `jobs`, `fg`, `bg`.
+- Aliases, `VAR=value command`, auto-`cd` when you type a directory name.
+- A two-line prompt with the current directory, git branch, virtualenv, exit status and duration of slow commands.
+- Three true-colour themes: `mare` (sea), `tramonto` (sunset), `bosco` (forest).
+
+**The window**
+
+- A program of its own, with an icon and an entry in your applications menu.
+- **Tabs**: a new tab opens in the directory of the current one; a spinner on the tab shows a command is still running.
+- **Command panel** on the side, with four pages:
+  - *Recenti* (recent) — commands appear live as you run them, with a spinner, then ✔ or ✘, the exit status and the duration.
+  - *Preferiti* (favourites) — star a command to keep it, or type one in.
+  - *Shell* — the shell's own commands with a one-line explanation.
+  - *AI* — describe what you want in plain words and get commands back.
+- One click on a command **writes it on the prompt** so you can read or edit it first; ▶ runs it straight away.
+- Animations: rows slide and fade in, new commands flash briefly, tabs cross-fade, the panel slides. They follow your desktop's "reduce animations" setting.
+- The window colours follow the shell theme, and change live when you type `tema bosco`.
+
+## The AI helper — bring your own key
+
+The *AI* page of the panel turns a request such as "find the ten largest files here" into up to three suggested commands, each with a one-line explanation. **Nothing is ever executed automatically**: a suggestion is only text until you click it.
+
+Click the gear icon in the AI page to choose a provider and paste your key. Two API styles cover almost every provider:
+
+| Provider | API style | Key environment variable |
+|---|---|---|
+| Anthropic (Claude) | Anthropic Messages API | `ANTHROPIC_API_KEY` |
+| OpenAI | OpenAI-compatible | `OPENAI_API_KEY` |
+| Google Gemini | OpenAI-compatible | `GEMINI_API_KEY` |
+| Mistral | OpenAI-compatible | `MISTRAL_API_KEY` |
+| Groq | OpenAI-compatible | `GROQ_API_KEY` |
+| OpenRouter | OpenAI-compatible | `OPENROUTER_API_KEY` |
+| DeepSeek | OpenAI-compatible | `DEEPSEEK_API_KEY` |
+| xAI | OpenAI-compatible | `XAI_API_KEY` |
+| Ollama (local, no key) | OpenAI-compatible | — |
+| Anything else | OpenAI-compatible, your own address | — |
+
+The address is editable, so any service that speaks the OpenAI chat-completions format works, including local ones such as LM Studio or llama.cpp. The **Elenco** (list) button asks the provider for its models, which also checks that the key works. Model names are never hard-coded for the OpenAI-compatible providers, so the list is always the provider's current one.
+
+### Privacy and safety
+
+- **Your key stays on your computer.** It is stored in `~/.config/conchiglia/ai.json`, readable only by you (mode `0600`). If you leave the key field empty, the environment variable in the table is used instead and no key is written to disk.
+- **Only your question is sent**, together with a short fixed instruction. No history, no file names, no directory listing, no environment variables.
+- Requests go straight from your computer to the provider you chose. There is no Conchiglia server and no telemetry.
+- A key is never sent over plain `http://` unless the address is on your own machine.
+- The key file lives outside this repository, so it cannot be committed by accident.
+
+AI suggestions can be wrong. Read a command before you run it.
+
+## Install
+
+Requirements: Linux, Python 3 (developed on 3.12), and for the window GTK 3, VTE and PyGObject. On Debian or Ubuntu:
+
+```bash
+sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91
+```
+
+Then:
+
+```bash
+git clone https://github.com/lmacchiavelli/conchiglia.git
+cd conchiglia
+./install.sh
+```
+
+The installer copies everything into your home directory (no `sudo`): the two programs into `~/.local/bin`, the icon and the menu entry into `~/.local/share`. To remove them again, run `./uninstall.sh`; it leaves your settings and history alone.
+
+## Use
+
+- **As a program:** open your applications menu and start *Conchiglia*.
+- **Inside a terminal you already have open:** run `conchiglia`.
+- **Without installing:** `python3 conchiglia.py` for the shell, `python3 conchiglia_app.py` for the window.
+
+Type `aiuto` in the shell for the built-in help (in Italian).
+
+### Keyboard shortcuts in the window
+
+| Keys | Action |
+|---|---|
+| Ctrl+Shift+T / Ctrl+Shift+W | New tab / close tab |
+| Ctrl+PageUp / Ctrl+PageDown | Previous / next tab |
+| Alt+1 … Alt+9 | Go to tab 1–9 |
+| F9 | Show or hide the command panel |
+| Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste |
+| Ctrl + / Ctrl − / Ctrl 0 | Bigger / smaller / normal text |
+| Ctrl+Shift+N | New window |
+| F11 | Full screen |
+| Ctrl+click on a link | Open it |
+
+### Shell built-ins
+
+`cd`, `exit`, `export`, `unset`, `alias`, `unalias`, `history`, `jobs`, `fg`, `bg`, `source` (or `.`), `type`, `tema` (theme) and `aiuto` (help).
+
+### Files
+
+| Path | Content |
+|---|---|
+| `~/.config/conchiglia/rc` | Commands run at start-up (aliases, exports) |
+| `~/.config/conchiglia/tema` | The chosen theme |
+| `~/.config/conchiglia/preferiti` | Favourite commands, one per line |
+| `~/.config/conchiglia/ai.json` | AI provider, model and key (mode `0600`) |
+| `~/.local/share/conchiglia/history` | Command history |
+
+`XDG_CONFIG_HOME` and `XDG_DATA_HOME` are respected.
+
+## How the window and the shell talk
+
+The window starts each shell with two extra environment variables: the path of a private Unix socket and the number of the tab. When a command starts and ends, the shell sends one small JSON message to that socket (the command line, then its exit status and duration). That is how the panel and the tab spinners stay live. In an ordinary terminal those variables are absent and the shell sends nothing.
+
+## Limitations
+
+- No `if`, `for`, `while`, functions or `( )` subshells yet: it is an interactive shell, not a scripting language. Run scripts with `bash script.sh`.
+- Not a login shell; your default shell stays what it was.
+- Linux only so far. The window needs GTK 3 and VTE.
+- **The interface is in Italian.** Translations are the most welcome contribution — the strings are plain Python literals, and wiring up `gettext` is on the list.
+- The AI helper was developed against a local mock of both API styles; if a provider behaves differently, please open an issue with the error text shown in the panel.
+
+## Contributing
+
+Issues and pull requests are welcome. The project aims to stay small: two readable files, no Python dependencies beyond the standard library and PyGObject. Please keep new code in that spirit.
+
+## License
+
+[MIT](LICENSE)
