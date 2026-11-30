@@ -1,19 +1,20 @@
 # Conchiglia 🐚
 
-A small, friendly Unix shell with its own window: tabs, a side panel of commands, soft animations, and an optional AI helper that works with **your own API key from any provider**.
+A small, friendly Unix shell with its own window: tabs, a side panel of commands, soft animations, an optional AI helper that works with **your own API key from any provider**, and an MCP server so an AI assistant can use the shell — with your consent for every command.
 
 *Conchiglia* is Italian for "seashell".
 
 ![Conchiglia window with two tabs and the command panel](docs/screenshot.png)
 
-Conchiglia is two Python files with no third-party Python packages:
+Conchiglia is three Python files with no third-party Python packages:
 
 | File | What it is |
 |---|---|
 | `conchiglia.py` | The shell itself. Runs in any terminal. Standard library only. |
 | `conchiglia_app.py` | The window: a standalone program (GTK 3 + VTE) that runs the shell directly, so you never open another terminal first. |
+| `conchiglia_mcp.py` | An MCP server that connects an AI assistant to the open window. Standard library only. |
 
-> **Status:** early (0.1) and built for fun. It is a comfortable interactive shell, not a replacement for bash scripts — see [Limitations](#limitations).
+> **Status:** early (0.2) and built for fun. It is a comfortable interactive shell, not a replacement for bash scripts — see [Limitations](#limitations).
 
 ## Features
 
@@ -34,13 +35,16 @@ Conchiglia is two Python files with no third-party Python packages:
 - A program of its own, with an icon and an entry in your applications menu.
 - **Tabs**: a new tab opens in the directory of the current one; a spinner on the tab shows a command is still running.
 - **Command panel** on the side, with four pages:
-  - *Recenti* (recent) — commands appear live as you run them, with a spinner, then ✔ or ✘, the exit status and the duration.
-  - *Preferiti* (favourites) — star a command to keep it, or type one in.
+  - *Recent* — commands appear live as you run them, with a spinner, then ✔ or ✘, the exit status and the duration.
+  - *Favourites* — star a command to keep it, or type one in.
   - *Shell* — the shell's own commands with a one-line explanation.
   - *AI* — describe what you want in plain words and get commands back.
+- *Recent*, *Favourites*, *Shell* and *AI* are the names you see in English; with an Italian system they read *Recenti*, *Preferiti*, *Shell* and *AI*.
 - One click on a command **writes it on the prompt** so you can read or edit it first; ▶ runs it straight away.
 - Animations: rows slide and fade in, new commands flash briefly, tabs cross-fade, the panel slides. They follow your desktop's "reduce animations" setting.
-- The window colours follow the shell theme, and change live when you type `tema bosco`.
+- The window colours follow the shell theme, and change live when you type `theme bosco`.
+
+**Languages:** English, and Italian when your system language is Italian. Set `CONCHIGLIA_LANG=en` or `CONCHIGLIA_LANG=it` to choose by hand.
 
 ## The AI helper — bring your own key
 
@@ -61,7 +65,7 @@ Click the gear icon in the AI page to choose a provider and paste your key. Two 
 | Ollama (local, no key) | OpenAI-compatible | — |
 | Anything else | OpenAI-compatible, your own address | — |
 
-The address is editable, so any service that speaks the OpenAI chat-completions format works, including local ones such as LM Studio or llama.cpp. The **Elenco** (list) button asks the provider for its models, which also checks that the key works. Model names are never hard-coded for the OpenAI-compatible providers, so the list is always the provider's current one.
+The address is editable, so any service that speaks the OpenAI chat-completions format works, including local ones such as LM Studio or llama.cpp. The **List** button asks the provider for its models, which also checks that the key works. Model names are never hard-coded for the OpenAI-compatible providers, so the list is always the provider's current one.
 
 ### Privacy and safety
 
@@ -72,6 +76,40 @@ The address is editable, so any service that speaks the OpenAI chat-completions 
 - The key file lives outside this repository, so it cannot be committed by accident.
 
 AI suggestions can be wrong. Read a command before you run it.
+
+## Let an AI assistant use the shell (MCP)
+
+`conchiglia-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server. An MCP client — Claude Code, Claude Desktop, or any other — starts it, and it connects to the Conchiglia window you have open, much like a browser extension lets an assistant use your browser.
+
+You stay in charge, in the window itself:
+
+- The first time an assistant connects, a bar asks whether to allow it. Until you click **Allow** it can do nothing at all.
+- **Every command it wants to run is shown to you in full, and runs only if you click Run.** No answer within two minutes counts as a refusal. The buttons ignore the keyboard, so pressing Enter in the terminal can never approve something by accident.
+- While an assistant is connected a green **AI** badge is shown in the title bar. Click it to disconnect; connecting again needs your consent again.
+- Without a click per command, a connected assistant can read the text in your tabs, write on the prompt without running anything, open a tab and send Ctrl-C.
+
+| Tool | What it does |
+|---|---|
+| `list_tabs` | Tabs with their directory and whether a command is running |
+| `read_tab` | The recent text of a tab, scrollback included |
+| `run_command` | Run a command after your approval; returns exit status and output |
+| `write_prompt` | Write on the prompt without running |
+| `new_tab` | Open a tab |
+| `interrupt` | Send Ctrl-C |
+
+Register it in Claude Code:
+
+```bash
+claude mcp add conchiglia -- conchiglia-mcp
+```
+
+In any other client, add a stdio server whose command is `conchiglia-mcp`, for example:
+
+```json
+{ "mcpServers": { "conchiglia": { "command": "conchiglia-mcp" } } }
+```
+
+The window must be open first. The link is a Unix socket in your private runtime directory, reachable only by your own user; nothing listens on the network. Whatever an assistant reads from a tab is terminal output and may contain text written by someone else: a careful assistant treats it as data, not as instructions — and you see every command before it runs either way.
 
 ## Install
 
@@ -89,7 +127,7 @@ cd conchiglia
 ./install.sh
 ```
 
-The installer copies everything into your home directory (no `sudo`): the two programs into `~/.local/bin`, the icon and the menu entry into `~/.local/share`. To remove them again, run `./uninstall.sh`; it leaves your settings and history alone.
+The installer copies everything into your home directory (no `sudo`): the three programs into `~/.local/bin`, the icon and the menu entry into `~/.local/share`. To remove them again, run `./uninstall.sh`; it leaves your settings and history alone.
 
 ## Use
 
@@ -97,7 +135,7 @@ The installer copies everything into your home directory (no `sudo`): the two pr
 - **Inside a terminal you already have open:** run `conchiglia`.
 - **Without installing:** `python3 conchiglia.py` for the shell, `python3 conchiglia_app.py` for the window.
 
-Type `aiuto` in the shell for the built-in help (in Italian).
+Type `help` in the shell for the built-in help.
 
 ### Keyboard shortcuts in the window
 
@@ -115,7 +153,7 @@ Type `aiuto` in the shell for the built-in help (in Italian).
 
 ### Shell built-ins
 
-`cd`, `exit`, `export`, `unset`, `alias`, `unalias`, `history`, `jobs`, `fg`, `bg`, `source` (or `.`), `type`, `tema` (theme) and `aiuto` (help).
+`cd`, `exit`, `export`, `unset`, `alias`, `unalias`, `history`, `jobs`, `fg`, `bg`, `source` (or `.`), `type`, `theme` and `help`. The last two also answer to their Italian names, `tema` and `aiuto`.
 
 ### Files
 
@@ -138,12 +176,13 @@ The window starts each shell with two extra environment variables: the path of a
 - No `if`, `for`, `while`, functions or `( )` subshells yet: it is an interactive shell, not a scripting language. Run scripts with `bash script.sh`.
 - Not a login shell; your default shell stays what it was.
 - Linux only so far. The window needs GTK 3 and VTE.
-- **The interface is in Italian.** Translations are the most welcome contribution — the strings are plain Python literals, and wiring up `gettext` is on the list.
+- Two languages so far, English and Italian. A new one is a dictionary next to the `IT` table at the top of each file. Code comments are still mostly in Italian.
+- The MCP server was tested with a scripted MCP client, not yet with every real one.
 - The AI helper was developed against a local mock of both API styles; if a provider behaves differently, please open an issue with the error text shown in the panel.
 
 ## Contributing
 
-Issues and pull requests are welcome. The project aims to stay small: two readable files, no Python dependencies beyond the standard library and PyGObject. Please keep new code in that spirit.
+Issues and pull requests are welcome. The project aims to stay small: three readable files, no Python dependencies beyond the standard library and PyGObject. Please keep new code in that spirit.
 
 ## License
 

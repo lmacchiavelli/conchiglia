@@ -43,6 +43,20 @@ LANG = detect_language()
 
 # English text -> Italian text. A missing entry simply stays in English.
 IT = {
+    "An AI program wants to connect":
+        "Un programma AI vuole collegarsi",
+    "{} will be able to read your tabs and write on the prompt. Every command it wants to run will ask you first.":
+        "{} potrà leggere le tue schede e scrivere nella riga. Per ogni comando che vuole eseguire ti verrà chiesto il permesso.",
+    "{} wants to run this command":
+        "{} vuole eseguire questo comando",
+    "Allow":
+        "Consenti",
+    "Refuse":
+        "Rifiuta",
+    "Run":
+        "Esegui",
+    "AI connected: {} — click to disconnect":
+        "AI collegata: {} — clic per scollegare",
     "Error {}: {}":
         "Errore {}: {}",
     "Cannot connect: {}":
@@ -388,6 +402,12 @@ def find_shell():
         return [sys.executable or "python3", source]
     found = shutil.which("conchiglia")
     return [found] if found else None
+
+
+def clean_input(text):
+    """Toglie i caratteri di controllo: da fuori può arrivare solo testo, non tasti."""
+    return "".join(ch for ch in text if ch == "\n"
+                   or (ord(ch) >= 32 and ord(ch) != 127 and not 128 <= ord(ch) < 160))
 
 
 def rgba(text):
@@ -1192,6 +1212,21 @@ class Tab(Gtk.ScrolledWindow):
         except (OSError, TypeError):
             return None
 
+    def cursor_row(self):
+        return self.term.get_cursor_position()[1]
+
+    def text_from(self, first_row):
+        """Il testo della scheda dalla riga indicata fino al cursore."""
+        last = self.cursor_row()
+        result = self.term.get_text_range_format(
+            Vte.Format.TEXT, max(0, first_row), 0, last,
+            self.term.get_column_count())
+        text = result[0] if isinstance(result, tuple) else result
+        lines = [line.rstrip() for line in (text or "").splitlines()]
+        while lines and not lines[-1]:
+            lines.pop()
+        return "\n".join(lines)[-30000:]
+
     def set_busy(self, busy):
         self.spinner.set_visible(busy)
         if busy:
@@ -1248,7 +1283,47 @@ class Window(Gtk.ApplicationWindow):
         self.panel_button.set_tooltip_text(tr("Command panel (F9)"))
         self.panel_button.set_focus_on_click(False)
         self.bar.pack_end(self.panel_button)
+        self.ai_badge = Gtk.Button(label="AI")
+        self.ai_badge.set_relief(Gtk.ReliefStyle.NONE)
+        self.ai_badge.set_focus_on_click(False)
+        self.ai_badge.get_style_context().add_class("collegata")
+        self.ai_badge.set_no_show_all(True)
+        self.ai_badge.connect("clicked", lambda *_: app.control.disconnect_all())
+        self.bar.pack_end(self.ai_badge)
         self.set_titlebar(self.bar)
+
+        # La barra con cui si dà o si nega un permesso a un'AI collegata.
+        # I pulsanti non prendono la tastiera: un Invio scritto nel terminale
+        # non può dare un consenso per sbaglio.
+        self.requests = []
+        self.ask_title = Gtk.Label(xalign=0)
+        self.ask_title.set_line_wrap(True)
+        self.ask_title.get_style_context().add_class("titolo")
+        self.ask_detail = Gtk.Label(xalign=0)
+        self.ask_detail.set_line_wrap(True)
+        self.ask_detail.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        self.ask_detail.set_selectable(True)
+        self.ask_detail.set_can_focus(False)
+        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        texts.pack_start(self.ask_title, False, False, 0)
+        texts.pack_start(self.ask_detail, False, False, 0)
+        self.ask_allow = Gtk.Button(label=tr("Allow"))
+        self.ask_allow.get_style_context().add_class("suggested-action")
+        refuse = Gtk.Button(label=tr("Refuse"))
+        for button, allowed in ((self.ask_allow, True), (refuse, False)):
+            button.set_can_focus(False)
+            button.set_valign(Gtk.Align.CENTER)
+            button.connect("clicked", lambda _button, allowed=allowed: self.requests
+                           and self.settle(self.requests[0], allowed, "refused"))
+        ask_box = Gtk.Box(spacing=10)
+        ask_box.get_style_context().add_class("richiesta")
+        ask_box.pack_start(texts, True, True, 0)
+        ask_box.pack_start(refuse, False, False, 0)
+        ask_box.pack_start(self.ask_allow, False, False, 0)
+        self.ask_revealer = Gtk.Revealer()
+        self.ask_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
+        self.ask_revealer.set_transition_duration(240)
+        self.ask_revealer.add(ask_box)
 
         self.notebook = Gtk.Notebook()
         self.notebook.set_show_border(False)
@@ -1265,8 +1340,11 @@ class Window(Gtk.ApplicationWindow):
         self.panel_revealer.set_transition_duration(260)
         self.panel_revealer.add(self.panel)
 
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        left.pack_start(self.ask_revealer, False, False, 0)
+        left.pack_start(self.notebook, True, True, 0)
         body = Gtk.Box()
-        body.pack_start(self.notebook, True, True, 0)
+        body.pack_start(left, True, True, 0)
         body.pack_start(self.panel_revealer, False, False, 0)
         self.add(body)
 
@@ -1310,6 +1388,7 @@ class Window(Gtk.ApplicationWindow):
                 tr("Closing the tab will stop it.")):
             return
         self.get_application().tabs.pop(tab.tab_id, None)
+        self.get_application().control.tab_closed(tab)
         self.panel.tab_closed(tab)
         self.notebook.remove_page(self.notebook.page_num(tab))
         tab.destroy()
@@ -1346,9 +1425,9 @@ class Window(Gtk.ApplicationWindow):
 
     # ---- comandi dal pannello --------------------------------------------------
 
-    def insert_command(self, command):
+    def insert_command(self, command, tab=None):
         """Scrive il comando nella riga della shell, senza eseguirlo."""
-        tab = self.current_tab()
+        tab = tab or self.current_tab()
         if tab is None or not tab.child_pid:
             return False
         if tab.command_running():
@@ -1358,9 +1437,9 @@ class Window(Gtk.ApplicationWindow):
         tab.term.grab_focus()
         return True
 
-    def run_command(self, command):
+    def run_command(self, command, tab=None):
         """Svuota la riga, scrive il comando e lo esegue."""
-        tab = self.current_tab()
+        tab = tab or self.current_tab()
         if tab is None or not tab.child_pid:
             return False
         if tab.command_running():
@@ -1391,6 +1470,57 @@ class Window(Gtk.ApplicationWindow):
             except (TypeError, ValueError):
                 status, duration = 0, 0.0
             self.panel.command_finished(event_id, status, duration)
+            self.get_application().control.command_finished(tab, status, duration)
+
+    # ---- permessi chiesti da un'AI collegata -----------------------------------------
+
+    def ask(self, title, detail, accept_label, answer, timeout=120, code=False):
+        """Mostra una richiesta; `answer(consentito, motivo)` arriva al clic o allo scadere."""
+        request = {"title": title, "detail": detail, "label": accept_label,
+                   "answer": answer, "timer": None, "code": code}
+        request["timer"] = GLib.timeout_add_seconds(
+            timeout, lambda: self.expire(request))
+        self.requests.append(request)
+        self.show_request()
+        self.set_urgency_hint(True)
+        self.present()
+        return request
+
+    def expire(self, request):
+        request["timer"] = None
+        self.settle(request, False, "timeout")
+        return False
+
+    def show_request(self):
+        if not self.requests:
+            self.ask_revealer.set_reveal_child(False)
+            self.set_urgency_hint(False)
+            return
+        request = self.requests[0]
+        self.ask_title.set_text(request["title"])
+        self.ask_detail.set_text(request["detail"])
+        context = self.ask_detail.get_style_context()
+        if request["code"]:
+            context.add_class("comando")
+        else:
+            context.remove_class("comando")
+        self.ask_allow.set_label(request["label"])
+        self.ask_revealer.set_reveal_child(True)
+
+    def settle(self, request, allowed, reason=""):
+        if self.cancel_request(request):
+            request["answer"](allowed, reason)
+
+    def cancel_request(self, request):
+        """Toglie una richiesta senza rispondere (chi l'aveva fatta se n'è andato)."""
+        if request not in self.requests:
+            return False
+        self.requests.remove(request)
+        if request["timer"]:
+            GLib.source_remove(request["timer"])
+            request["timer"] = None
+        self.show_request()
+        return True
 
     # ---- pannello ---------------------------------------------------------------
 
@@ -1455,8 +1585,11 @@ class Window(Gtk.ApplicationWindow):
                 tr("Closing the window will stop it.")):
             return True
         app = self.get_application()
+        for request in list(self.requests):
+            self.settle(request, False, "refused")
         for tab in self.tabs():
             app.tabs.pop(tab.tab_id, None)
+            app.control.tab_closed(tab)
         return False
 
     # ---- tastiera e mouse -----------------------------------------------------------
@@ -1704,6 +1837,300 @@ class AISettings(Gtk.Dialog):
 
 
 # --------------------------------------------------------------------------
+# Il collegamento con un'AI esterna (attraverso conchiglia_mcp.py)
+# --------------------------------------------------------------------------
+
+
+class Link:
+    """Un programma AI collegato. Finché non c'è il consenso non può fare niente."""
+
+    def __init__(self, control, sock):
+        self.control = control
+        self.sock = sock
+        self.buffer = b""
+        self.name = "AI"
+        self.allowed = False
+        self.asking = None          # (finestra, richiesta) in attesa di risposta
+        sock.settimeout(2)
+        self.watch = GLib.io_add_watch(
+            sock.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.on_data)
+
+    def on_data(self, *_):
+        try:
+            data = self.sock.recv(65536)
+        except (BlockingIOError, InterruptedError, socket.timeout):
+            return True
+        except OSError:
+            data = b""
+        self.buffer += data
+        if not data or len(self.buffer) > 1_000_000:
+            self.watch = None           # restituendo False la sorveglianza si toglie da sola
+            self.control.drop(self)
+            return False
+        while b"\n" in self.buffer:
+            line, self.buffer = self.buffer.split(b"\n", 1)
+            try:
+                message = json.loads(line.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if not isinstance(message, dict):
+                continue
+            try:
+                self.control.handle(self, message)
+            except Exception as error:      # una richiesta sbagliata non deve far cadere la finestra
+                self.reply(message.get("id"), False, error=f"Internal error: {error}")
+        return True
+
+    def reply(self, request_id, ok=True, **data):
+        data.update(id=request_id, ok=ok)
+        try:
+            self.sock.sendall(json.dumps(data).encode("utf-8") + b"\n")
+        except OSError:
+            pass
+
+    def close(self):
+        if self.watch:
+            GLib.source_remove(self.watch)
+            self.watch = None
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class Control:
+    """Riceve le richieste delle AI collegate e le esegue solo con il consenso dato nella finestra."""
+
+    def __init__(self, app):
+        self.app = app
+        self.links = []
+        self.runs = {}              # numero della scheda → comando di un'AI in corso
+        self.server = None
+        self.path = None
+        folder = os.path.join(GLib.get_user_runtime_dir(), "conchiglia")
+        path = os.path.join(folder, f"controllo-{os.getpid()}.sock")
+        try:
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            if os.path.exists(path):
+                os.unlink(path)
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(path)
+            os.chmod(path, 0o600)
+            server.listen(4)
+            server.setblocking(False)
+        except OSError:
+            return
+        self.server, self.path = server, path
+        GLib.io_add_watch(server.fileno(), GLib.IO_IN, self.on_connect)
+
+    def on_connect(self, *_):
+        try:
+            connection, _address = self.server.accept()
+        except OSError:
+            return True
+        self.links.append(Link(self, connection))
+        return True
+
+    def close(self):
+        self.disconnect_all()
+        if self.server is not None:
+            self.server.close()
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
+            self.server = None
+
+    def disconnect_all(self):
+        for link in list(self.links):
+            self.drop(link)
+
+    def drop(self, link):
+        if link not in self.links:
+            return
+        self.links.remove(link)
+        if link.asking:
+            window, request = link.asking
+            link.asking = None
+            window.cancel_request(request)
+        for tab_id, run in list(self.runs.items()):
+            if run["link"] is link:
+                self.forget_run(run)
+        link.close()
+        self.app.links_changed()
+
+    def names(self):
+        return [link.name for link in self.links if link.allowed]
+
+    # ---- a chi si riferisce una richiesta ------------------------------------------
+
+    def window(self):
+        active = self.app.get_active_window()
+        if isinstance(active, Window):
+            return active
+        return next((w for w in self.app.get_windows() if isinstance(w, Window)), None)
+
+    def find_tab(self, number):
+        if number is None:
+            window = self.window()
+            return window.current_tab() if window else None
+        try:
+            return self.app.tabs.get(int(number))
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def describe(tab):
+        return {"tab": tab.tab_id, "title": tab.title, "directory": tab.directory(),
+                "busy": tab.command_running(),
+                "active": tab is tab.owner.current_tab() and tab.owner.is_active()}
+
+    # ---- le richieste -----------------------------------------------------------------
+
+    def handle(self, link, message):
+        op, number = message.get("op"), message.get("id")
+        if op == "hello":
+            return self.hello(link, number, message)
+        if not link.allowed:
+            return link.reply(number, False, error="The user has not allowed this connection.")
+        if op == "tabs":
+            return link.reply(number, tabs=[self.describe(tab) for tab in self.app.tabs.values()])
+        if op == "new_tab":
+            window = self.window()
+            if window is None:
+                return link.reply(number, False, error="Conchiglia has no open window.")
+            return link.reply(number, **self.describe(window.new_tab()))
+        tab = self.find_tab(message.get("tab"))
+        if tab is None:
+            return link.reply(number, False, error="There is no such tab. Use list_tabs.")
+        if op == "read":
+            try:
+                lines = max(1, min(2000, int(message.get("lines") or 200)))
+            except (TypeError, ValueError):
+                lines = 200
+            return link.reply(number, text=tab.text_from(tab.cursor_row() - lines + 1),
+                              **self.describe(tab))
+        if op == "interrupt":
+            tab.term.feed_child(b"\x03")
+            return link.reply(number)
+        if op == "write":
+            if tab.command_running():
+                return link.reply(number, False, error="The tab is busy with a running command.")
+            text = clean_input(str(message.get("text") or ""))
+            if not tab.owner.insert_command(text, tab):
+                return link.reply(number, False, error="Could not write to the tab.")
+            return link.reply(number)
+        if op == "run":
+            return self.run(link, number, tab, message)
+        return link.reply(number, False, error=f"Unknown request: {op}")
+
+    @staticmethod
+    def refusal(reason):
+        return ("The user did not answer in time." if reason == "timeout"
+                else "The user refused.")
+
+    def hello(self, link, number, message):
+        link.name = clean_input(str(message.get("client") or "AI")).strip()[:40] or "AI"
+        if link.allowed:
+            return link.reply(number)
+        window = self.window()
+        if window is None:
+            return link.reply(number, False, error="Conchiglia has no open window.")
+
+        def answered(allowed, reason=""):
+            link.asking = None
+            if link not in self.links:
+                return
+            link.allowed = allowed
+            self.app.links_changed()
+            if allowed:
+                link.reply(number)
+            else:
+                link.reply(number, False, error=self.refusal(reason))
+
+        request = window.ask(
+            tr("An AI program wants to connect"),
+            tr("{} will be able to read your tabs and write on the prompt. "
+               "Every command it wants to run will ask you first.").format(link.name),
+            tr("Allow"), answered)
+        link.asking = (window, request)
+
+    def run(self, link, number, tab, message):
+        command = clean_input(str(message.get("command") or "")).strip("\n")
+        if not command.strip():
+            return link.reply(number, False, error="The command is empty.")
+        if len(command) > 4000:     # deve poter essere letto per intero prima di dire sì
+            return link.reply(number, False, error="The command is too long (over 4000 characters).")
+        if tab.tab_id in self.runs:
+            return link.reply(number, False,
+                              error="Another command from an AI is still running in this tab.")
+        try:
+            timeout = max(1, min(600, int(message.get("timeout") or 60)))
+        except (TypeError, ValueError):
+            timeout = 60
+        window = tab.owner
+
+        def answered(allowed, reason=""):
+            link.asking = None
+            if link not in self.links:
+                return
+            if not allowed:
+                return link.reply(number, False, error=self.refusal(reason))
+            if tab.tab_id not in self.app.tabs:
+                return link.reply(number, False, error="The tab was closed.")
+            if tab.command_running() or tab.tab_id in self.runs:
+                return link.reply(number, False, error="The tab is busy with a running command.")
+            run = {"link": link, "id": number, "tab": tab, "row": tab.cursor_row(),
+                   "timer": None}
+            self.runs[tab.tab_id] = run
+            if not window.run_command(command, tab):
+                del self.runs[tab.tab_id]
+                return link.reply(number, False, error="Could not write to the tab.")
+            run["timer"] = GLib.timeout_add_seconds(timeout, self.run_expired, run)
+
+        request = window.ask(tr("{} wants to run this command").format(link.name),
+                             command, tr("Run"), answered, code=True)
+        link.asking = (window, request)
+
+    # ---- come finisce un comando lanciato da un'AI -------------------------------------
+
+    def forget_run(self, run):
+        if self.runs.get(run["tab"].tab_id) is not run:
+            return False
+        del self.runs[run["tab"].tab_id]
+        if run["timer"]:
+            GLib.source_remove(run["timer"])
+            run["timer"] = None
+        return True
+
+    def command_finished(self, tab, status, duration):
+        run = self.runs.get(tab.tab_id)
+        if run is None:
+            return
+
+        def answer():
+            if self.forget_run(run):
+                run["link"].reply(run["id"], status=status, seconds=round(duration, 2),
+                                  output=tab.text_from(run["row"]))
+            return False
+
+        # Un attimo, perché il terminale finisca di disegnare l'ultimo testo.
+        GLib.timeout_add(150, answer)
+
+    def run_expired(self, run):
+        run["timer"] = None
+        if self.forget_run(run):
+            run["link"].reply(run["id"], running=True,
+                              output=run["tab"].text_from(run["row"]))
+        return False
+
+    def tab_closed(self, tab):
+        run = self.runs.get(tab.tab_id)
+        if run is not None and self.forget_run(run):
+            run["link"].reply(run["id"], closed=True, output="")
+
+
+# --------------------------------------------------------------------------
 # Il programma
 # --------------------------------------------------------------------------
 
@@ -1722,6 +2149,7 @@ class App(Gtk.Application):
         self.last_tab_id = 0
         self.socket = None
         self.socket_path = None
+        self.control = None
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -1736,6 +2164,7 @@ class App(Gtk.Application):
         self.favorites = read_commands(os.path.join(config_dir(), "preferiti"))
         self.ai_config = load_ai_config()
         self.open_socket()
+        self.control = Control(self)
         # Quando nella shell si scrive «tema nome», la finestra cambia colore con lei.
         try:
             os.makedirs(config_dir(), exist_ok=True)
@@ -1749,6 +2178,8 @@ class App(Gtk.Application):
         self.new_window()
 
     def do_shutdown(self):
+        if self.control is not None:
+            self.control.close()
         if self.socket is not None:
             self.socket.close()
             try:
@@ -1762,6 +2193,15 @@ class App(Gtk.Application):
         window.show_all()
         window.present()
 
+    def links_changed(self):
+        """Mostra o nasconde, in ogni finestra, la spia dell'AI collegata."""
+        names = self.control.names() if self.control else []
+        for window in self.get_windows():
+            if isinstance(window, Window):
+                window.ai_badge.set_visible(bool(names))
+                window.ai_badge.set_tooltip_text(
+                    tr("AI connected: {} — click to disconnect").format(", ".join(names)))
+
     def register_tab(self):
         self.last_tab_id += 1
         return self.last_tab_id
@@ -1774,7 +2214,7 @@ class App(Gtk.Application):
         try:
             os.makedirs(folder, mode=0o700, exist_ok=True)
             for name in os.listdir(folder):   # avanzi di finestre chiuse male
-                match = re.fullmatch(r"eventi-(\d+)\.sock", name)
+                match = re.fullmatch(r"(?:eventi|controllo)-(\d+)\.sock", name)
                 if match and not os.path.exists(f"/proc/{match.group(1)}"):
                     os.unlink(os.path.join(folder, name))
             path = os.path.join(folder, f"eventi-{os.getpid()}.sock")
@@ -1885,6 +2325,25 @@ class App(Gtk.Application):
         }}
         window.conchiglia vte-terminal {{
             padding: 4px 14px 12px 14px;
+        }}
+        headerbar.conchiglia button.collegata {{
+            color: {green};
+            font-weight: bold;
+        }}
+        .richiesta {{
+            background-color: alpha({accent}, 0.16);
+            border-bottom: 1px solid alpha({accent}, 0.45);
+            padding: 10px 14px;
+        }}
+        .richiesta .titolo {{
+            font-weight: bold;
+            color: {fg};
+        }}
+        .richiesta label {{
+            color: {fg};
+        }}
+        .richiesta .comando {{
+            font-family: monospace;
         }}
         .scheda.appare {{
             animation: dissolvenza 260ms ease-out;

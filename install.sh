@@ -12,6 +12,7 @@ id="io.github.lmacchiavelli.Conchiglia"
 mkdir -p "$bin" "$apps" "$icons"
 install -m 755 "$here/conchiglia.py" "$bin/conchiglia"
 install -m 755 "$here/conchiglia_app.py" "$bin/conchiglia-app"
+install -m 755 "$here/conchiglia_mcp.py" "$bin/conchiglia-mcp"
 install -m 644 "$here/conchiglia.svg" "$icons/conchiglia.svg"
 
 # A menu entry from an earlier version used another name.
@@ -37,7 +38,8 @@ if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$apps" >/dev/null 2>&1 || true
 fi
 
-echo "Installed: $bin/conchiglia (shell) and $bin/conchiglia-app (window)."
+echo "Installed: $bin/conchiglia (shell), $bin/conchiglia-app (window)"
+echo "and $bin/conchiglia-mcp (lets an AI assistant use the window; see the README)."
 
 case ":$PATH:" in
     *":$bin:"*) ;;
