@@ -1,3 +1,5 @@
+<p align="center"><img src="icons/conchiglia-256.png" width="128" height="128" alt="The Conchiglia icon: a seashell on a dark terminal"></p>
+
 # Conchiglia 🐚
 
 A small, friendly Unix shell with its own window: tabs, a side panel of commands, soft animations, an optional AI that turns plain words into commands right on the prompt — with **your own API key from any provider** — and an MCP server so an AI assistant can use the shell — with your consent for every command.

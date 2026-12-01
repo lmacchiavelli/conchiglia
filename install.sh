@@ -6,14 +6,20 @@ here=$(cd "$(dirname "$0")" && pwd)
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 bin="$HOME/.local/bin"
 apps="$data/applications"
-icons="$data/icons/hicolor/scalable/apps"
+icons="$data/icons/hicolor"
 id="io.github.lmacchiavelli.Conchiglia"
 
-mkdir -p "$bin" "$apps" "$icons"
+mkdir -p "$bin" "$apps"
 install -m 755 "$here/conchiglia.py" "$bin/conchiglia"
 install -m 755 "$here/conchiglia_app.py" "$bin/conchiglia-app"
 install -m 755 "$here/conchiglia_mcp.py" "$bin/conchiglia-mcp"
-install -m 644 "$here/conchiglia.svg" "$icons/conchiglia.svg"
+for size in 32 48 64 128 256 512; do
+    mkdir -p "$icons/${size}x${size}/apps"
+    install -m 644 "$here/icons/conchiglia-$size.png" "$icons/${size}x${size}/apps/$id.png"
+done
+
+# The icon of earlier versions.
+rm -f "$icons/scalable/apps/conchiglia.svg"
 
 # A menu entry from an earlier version used another name.
 rm -f "$apps/it.local.Conchiglia.desktop"
@@ -26,7 +32,7 @@ GenericName=Shell
 Comment=A friendly shell in a window of its own
 Comment[it]=La nostra shell, in una finestra tutta sua
 Exec=$bin/conchiglia-app
-Icon=$icons/conchiglia.svg
+Icon=$icons/512x512/apps/$id.png
 Terminal=false
 Categories=System;TerminalEmulator;
 Keywords=shell;terminal;terminale;command;comandi;

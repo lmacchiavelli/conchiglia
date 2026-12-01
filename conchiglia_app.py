@@ -4432,6 +4432,7 @@ def main():
     # Lo stesso nome per programma e finestra: così il desktop sa che icona mostrare.
     GLib.set_prgname(APP_ID)
     GLib.set_application_name(TITLE)
+    Gtk.Window.set_default_icon_name(APP_ID)
     return App().run(sys.argv)
 
 
