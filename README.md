@@ -36,7 +36,10 @@ Conchiglia is three Python files with no third-party Python packages:
 - **Tabs**: a new tab opens in the directory of the current one; a spinner on the tab shows a command is still running.
 - **Side by side**: one button (or F8) shows all your terminals at once, next to each other — up to three in a row, then a grid. With a single tab open it opens a second one for you. The window grows to make room when the screen allows, and goes back to its size afterwards. Double-click a terminal's title to return to tabs with that one in front.
 - **AI on the prompt**: switch on the ✦ AI button, write "go to the work folder on my desktop" and press Enter — the command appears on your prompt, ready to run. See [below](#ai-on-the-prompt--bring-your-own-key).
-- **Command panel** on the side, with three pages:
+- **Folder tree** on the left (F6): it follows the shell and shows the folder you are in, refreshed after every command. Double-click a folder to `cd` into it, double-click a file to write its name on the prompt; right-click to open it or copy its path. Off by default.
+- **Clickable paths**: Ctrl+click a line that is a file path — such as the ones `find` prints — to open the file.
+- **Settings** in one place (the gear, or Ctrl+,): colours, animations, side panels, hidden files, AI.
+- **Command panel** on the right, with three pages:
   - *Recent* — commands appear live as you run them, with a spinner, then ✔ or ✘, the exit status and the duration.
   - *Favourites* — star a command to keep it, or type one in.
   - *Shell* — the shell's own commands with a one-line explanation.
@@ -45,7 +48,7 @@ Conchiglia is three Python files with no third-party Python packages:
 - Animations in the terminal itself: when you run a command, the background of the line you just typed fills from left to right — fast at first, then braking exponentially — in green, turning red if the command fails. The output and the next prompt fade in, and a thin light runs along the top while a command is working.
 - Animations around it: panel rows slide and fade in, new commands flash briefly, tabs cross-fade, the panel slides.
 - All of them follow your desktop's "reduce animations" setting, and the terminal ones can be switched off from the right-click menu (*Animations*).
-- The window colours follow the shell theme, and change live when you type `theme bosco`.
+- The window colours follow the shell theme, and change live when you type `theme bosco` or pick one in the settings; other tabs adopt it at their next prompt.
 
 **Languages:** English, and Italian when your system language is Italian. Set `CONCHIGLIA_LANG=en` or `CONCHIGLIA_LANG=it` to choose by hand.
 
@@ -65,7 +68,7 @@ There is no separate chat box. With the **✦ AI** button in the title bar switc
 - **Esc** cancels while the AI is thinking.
 - Folder names are corrected on your computer, not by the AI: it never sees your files, so it writes `lavori` and Conchiglia turns it into `Lavori` if that is what the folder is called, and gives your desktop and documents folders their real, localised names.
 
-Right-click the ✦ AI button (or the terminal → *AI settings…*) to choose a provider and paste your key. Two API styles cover almost every provider:
+Right-click the ✦ AI button (or open *Settings*) to choose a provider and paste your key. Two API styles cover almost every provider:
 
 | Provider | API style | Key environment variable |
 |---|---|---|
@@ -161,6 +164,7 @@ Type `help` in the shell for the built-in help.
 | Ctrl+Shift+T / Ctrl+Shift+W | New tab / close tab |
 | Ctrl+PageUp / Ctrl+PageDown | Previous / next tab (or terminal, when side by side) |
 | Alt+1 … Alt+9 | Go to tab or terminal 1–9 |
+| F6 | Show or hide the folder tree |
 | F7 | AI on the prompt on / off |
 | Ctrl+Enter | Run the line without the AI (AI on) / ask the AI once (AI off) |
 | F8 | Terminals side by side / back to tabs |
@@ -169,7 +173,8 @@ Type `help` in the shell for the built-in help.
 | Ctrl + / Ctrl − / Ctrl 0 | Bigger / smaller / normal text |
 | Ctrl+Shift+N | New window |
 | F11 | Full screen |
-| Ctrl+click on a link | Open it |
+| Ctrl+click on a link or a file path | Open it |
+| Ctrl+, | Settings |
 
 ### Shell built-ins
 
@@ -183,6 +188,7 @@ Type `help` in the shell for the built-in help.
 | `~/.config/conchiglia/tema` | The chosen theme |
 | `~/.config/conchiglia/preferiti` | Favourite commands, one per line |
 | `~/.config/conchiglia/ai.json` | AI provider, model and key (mode `0600`) |
+| `~/.config/conchiglia/finestra.json` | Which panels are open and other window choices |
 | `~/.local/share/conchiglia/history` | Command history |
 
 `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are respected.

@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import socket
 import sys
@@ -203,8 +204,70 @@ IT = {
         "L'AI non è ancora impostata: clic destro sul pulsante ✦ AI.",
     "Press Enter to run it.":
         "Premi Invio per eseguirlo.",
-    "AI settings…":
-        "Impostazioni dell'AI…",
+    "Settings…":
+        "Impostazioni…",
+    "Settings":
+        "Impostazioni",
+    "Settings (Ctrl+,)":
+        "Impostazioni (Ctrl+,)",
+    "Close":
+        "Chiudi",
+    "Look":
+        "Aspetto",
+    "Colours":
+        "Colori",
+    "Sea (blue)":
+        "Mare (azzurro)",
+    "Sunset (orange and pink)":
+        "Tramonto (arancio e rosa)",
+    "Forest (green)":
+        "Bosco (verde)",
+    "The line that fills when a command runs, the fades, the light at the top.":
+        "La riga che si riempie quando parte un comando, le dissolvenze, la luce in alto.",
+    "Side panels":
+        "Pannelli laterali",
+    "Folder tree on the left":
+        "Albero delle cartelle a sinistra",
+    "Follows the shell: it shows the folder you are in.":
+        "Segue la shell: mostra la cartella in cui ti trovi.",
+    "Show hidden files in the tree":
+        "Mostra i file nascosti nell'albero",
+    "Those whose name starts with a dot.":
+        "Quelli il cui nome comincia con un punto.",
+    "Command panel on the right":
+        "Pannello dei comandi a destra",
+    "AI on the prompt":
+        "AI sul prompt",
+    "Write what you want in plain words and press Enter.":
+        "Scrivi a parole quello che vuoi e premi Invio.",
+    "Choose…":
+        "Scegli…",
+    "Provider, model and key":
+        "Fornitore, modello e chiave",
+    "Folder tree (F6)":
+        "Albero delle cartelle (F6)",
+    "Go up one folder":
+        "Sali di una cartella",
+    "Double click: enter a folder · write a file's name on the prompt":
+        "Doppio clic: entra in una cartella · scrive il nome di un file nella riga",
+    "(cannot read this folder)":
+        "(non posso leggere questa cartella)",
+    "(empty)":
+        "(vuota)",
+    "… and {} more":
+        "… e altri {}",
+    "Go here":
+        "Vai qui",
+    "Write the name on the prompt":
+        "Scrivi il nome nella riga",
+    "Open":
+        "Apri",
+    "Copy the path":
+        "Copia il percorso",
+    "Hide the folder tree":
+        "Nascondi l'albero delle cartelle",
+    "Show the folder tree":
+        "Mostra l'albero delle cartelle",
     "exit {}":
         "uscita {}",
     "Click writes the command on the prompt · ▶ runs it":
@@ -275,6 +338,8 @@ APP_ID = "io.github.lmacchiavelli.Conchiglia"
 TITLE = "Conchiglia"
 DEFAULT_THEME = "mare"
 PANEL_WIDTH = 310
+TREE_WIDTH = 250
+TREE_LIMIT = 400      # quante voci mostrare al massimo per cartella
 RECENT_SEED = 40      # quanti comandi della cronologia mostrare all'apertura
 RECENT_LIMIT = 150    # quanti comandi recenti tenere nel pannello
 
@@ -328,6 +393,8 @@ GUIDE = (
 )
 
 URL_PATTERN = r"(?:https?|ftp)://[^\s\"'<>()\[\]{}]+[^\s\"'<>()\[\]{}.,;:!?]"
+# Una riga che è tutta un percorso, come quelle che scrive «find»: Ctrl+clic lo apre.
+PATH_PATTERN = r"^(?:/|~/)[^\n]*\S"
 PCRE2_MULTILINE = 0x00000400
 
 
@@ -565,6 +632,10 @@ You see only this one line: you do not know the current directory or which files
 names the user gave. For the user's standard folders do not guess a name: write
 $(xdg-user-dir DESKTOP), $(xdg-user-dir DOCUMENTS), $(xdg-user-dir DOWNLOAD), $(xdg-user-dir MUSIC),
 $(xdg-user-dir PICTURES) or $(xdg-user-dir VIDEOS), for example: cd "$(xdg-user-dir DESKTOP)/work"
+
+When the user wants to find, list or count their files "on the computer" without naming a place,
+search their home directory (~), not /: the rest of the disk holds system files they did not
+ask about. Search / only when they ask for the whole disk or for system files.
 
 The shell supports pipes, redirections, && || ;, $VAR, $(command), $((arithmetic)),
 globbing and aliases. It does NOT support if/for/while, functions or ( ) subshells:
@@ -929,6 +1000,231 @@ def localize_command(command, directory):
     return command
 
 
+def prompt_path(path, base=None):
+    """Un percorso scritto come va scritto sul prompt: breve, e tra apici se serve."""
+    home = os.path.expanduser("~")
+    if base and (path == base or path.startswith(base.rstrip("/") + "/")):
+        shown = os.path.relpath(path, base)
+        if shown.startswith("-"):
+            shown = "./" + shown
+    elif path == home or path.startswith(home + "/"):
+        shown = "~" + path[len(home):]
+    else:
+        shown = path
+    if re.fullmatch(PLAIN_PATH, shown.lstrip("~")):
+        return shown
+    return shlex.quote(os.path.relpath(path, base) if shown != path and base and not shown.startswith("~")
+                       else path)
+
+
+def open_path(window, path, time=0):
+    """Apre un file o una cartella con il programma che il sistema usa di solito."""
+    try:
+        Gtk.show_uri_on_window(window, GLib.filename_to_uri(path, None), time or Gdk.CURRENT_TIME)
+        return True
+    except GLib.Error:
+        return False
+
+
+# --------------------------------------------------------------------------
+# L'albero delle cartelle, a sinistra
+# --------------------------------------------------------------------------
+
+
+class FileTree(Gtk.Box):
+    """Le cartelle e i file del posto in cui si trova la shell: la segue a ogni «cd»."""
+
+    NAME, PATH, ICON, IS_DIR, LOADED, WEIGHT = range(6)
+
+    def __init__(self, window):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.owner = window
+        self.app = window.get_application()
+        self.root = None
+        self.set_size_request(TREE_WIDTH, -1)
+        self.get_style_context().add_class("albero")
+
+        top = Gtk.Box(spacing=2)
+        top.set_margin_top(8)
+        top.set_margin_bottom(4)
+        top.set_margin_start(6)
+        top.set_margin_end(10)
+        up = icon_button("go-up-symbolic", tr("Go up one folder"))
+        up.connect("clicked", lambda *_: self.root and self.root != "/"
+                   and self.go(os.path.dirname(self.root)))
+        top.pack_start(up, False, False, 0)
+        self.title = Gtk.Label(xalign=0)
+        self.title.set_ellipsize(Pango.EllipsizeMode.START)
+        self.title.set_max_width_chars(18)
+        self.title.get_style_context().add_class("titolo")
+        top.pack_start(self.title, True, True, 0)
+        self.pack_start(top, False, False, 0)
+
+        self.store = Gtk.TreeStore(str, str, str, bool, bool, int)
+        self.view = Gtk.TreeView(model=self.store)
+        self.view.set_headers_visible(False)
+        self.view.set_search_column(self.NAME)
+        self.view.set_level_indentation(4)
+        column = Gtk.TreeViewColumn()
+        icon = Gtk.CellRendererPixbuf()
+        column.pack_start(icon, False)
+        column.add_attribute(icon, "icon-name", self.ICON)
+        text = Gtk.CellRendererText()
+        text.set_property("ellipsize", Pango.EllipsizeMode.END)
+        column.pack_start(text, True)
+        column.add_attribute(text, "text", self.NAME)
+        column.add_attribute(text, "weight", self.WEIGHT)
+        self.view.append_column(column)
+        self.view.connect("row-expanded", self.on_expanded)
+        self.view.connect("row-activated", self.on_activated)
+        self.view.connect("button-press-event", self.on_button)
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.add(self.view)
+        self.scroller = scroller
+        self.pack_start(scroller, True, True, 0)
+
+        hint = Gtk.Label(label=tr("Double click: enter a folder · write a file's name on the prompt"))
+        hint.get_style_context().add_class("nota")
+        hint.set_margin_bottom(8)
+        hint.set_margin_start(8)
+        hint.set_margin_end(8)
+        hint.set_line_wrap(True)
+        hint.set_max_width_chars(26)
+        hint.set_justify(Gtk.Justification.CENTER)
+        self.pack_start(hint, False, False, 0)
+
+    # ---- riempire -------------------------------------------------------------
+
+    def entries(self, path):
+        hidden = self.app.state.get("nascosti", False)
+        items = []
+        try:
+            with os.scandir(path) as found:
+                for entry in found:
+                    if not hidden and entry.name.startswith("."):
+                        continue
+                    try:
+                        is_dir = entry.is_dir()
+                    except OSError:
+                        is_dir = False
+                    items.append((entry.name, is_dir))
+        except OSError:
+            return None
+        items.sort(key=lambda item: (not item[1], item[0].casefold()))
+        return items
+
+    def note(self, parent, text):
+        self.store.append(parent, [text, "", "", False, True, 400])
+
+    def fill(self, parent, path):
+        items = self.entries(path)
+        if items is None:
+            self.note(parent, tr("(cannot read this folder)"))
+            return
+        if not items:
+            self.note(parent, tr("(empty)"))
+            return
+        for name, is_dir in items[:TREE_LIMIT]:
+            row = self.store.append(parent, [
+                name, os.path.join(path, name),
+                "folder-symbolic" if is_dir else "text-x-generic-symbolic",
+                is_dir, not is_dir, 600 if is_dir else 400])
+            if is_dir:
+                self.note(row, "")        # segnaposto: la cartella si legge quando la si apre
+        if len(items) > TREE_LIMIT:
+            self.note(parent, tr("… and {} more").format(len(items) - TREE_LIMIT))
+
+    def on_expanded(self, _view, row, _path):
+        if self.store[row][self.LOADED]:
+            return
+        self.store[row][self.LOADED] = True
+        placeholder = self.store.iter_children(row)
+        self.fill(row, self.store[row][self.PATH])
+        if placeholder is not None:
+            self.store.remove(placeholder)
+
+    def show_folder(self, path, refresh=False):
+        """Mostra la cartella; `refresh` la rilegge anche se è la stessa (un comando può averla cambiata)."""
+        if not path or (path == self.root and not refresh):
+            return
+        same = path == self.root
+        opened = set()
+        if same:
+            self.view.map_expanded_rows(
+                lambda _view, tree_path: opened.add(self.store[tree_path][self.PATH]))
+        position = self.scroller.get_vadjustment().get_value()
+        self.root = path
+        home = os.path.expanduser("~")
+        short = "~" + path[len(home):] if path == home or path.startswith(home + "/") else path
+        self.title.set_text(short)
+        self.title.set_tooltip_text(path)
+        self.store.clear()
+        self.fill(None, path)
+
+        def reopen(parent):
+            row = self.store.iter_children(parent)
+            while row is not None:
+                if self.store[row][self.IS_DIR] and self.store[row][self.PATH] in opened:
+                    self.view.expand_row(self.store.get_path(row), False)
+                    reopen(row)
+                row = self.store.iter_next(row)
+
+        if same:
+            reopen(None)
+            GLib.idle_add(lambda: self.scroller.get_vadjustment().set_value(position) or False)
+        else:
+            play_class(self.view, "appare", 450)
+
+    # ---- usare ----------------------------------------------------------------
+
+    def go(self, path):
+        """Porta la shell in quella cartella: è lei a spostarsi, l'albero la segue."""
+        tab = self.owner.current_tab()
+        base = tab.directory() if tab is not None else None
+        self.owner.run_command("cd " + prompt_path(path, base))
+
+    def on_activated(self, _view, tree_path, _column):
+        row = self.store[tree_path]
+        if not row[self.PATH]:
+            return
+        if row[self.IS_DIR]:
+            self.go(row[self.PATH])
+        else:
+            self.owner.insert_command(prompt_path(row[self.PATH], self.root) + " ")
+
+    def on_button(self, view, event):
+        if event.type != Gdk.EventType.BUTTON_PRESS or event.button != 3:
+            return False
+        found = view.get_path_at_pos(int(event.x), int(event.y))
+        if not found:
+            return False
+        view.get_selection().select_path(found[0])
+        row = self.store[found[0]]
+        path, is_dir = row[self.PATH], row[self.IS_DIR]
+        if not path:
+            return True
+        menu = Gtk.Menu()
+        entries = []
+        if is_dir:
+            entries.append((tr("Go here"), lambda *_: self.go(path)))
+        entries += [
+            (tr("Write the name on the prompt"),
+             lambda *_: self.owner.insert_command(prompt_path(path, self.root) + " ")),
+            (tr("Open"), lambda *_: open_path(self.owner, path)),
+            (tr("Copy the path"), lambda *_: Gtk.Clipboard.get(
+                Gdk.SELECTION_CLIPBOARD).set_text(path, -1)),
+        ]
+        for label, action in entries:
+            item = Gtk.MenuItem(label=label)
+            item.connect("activate", action)
+            menu.append(item)
+        menu.attach_to_widget(view)
+        menu.show_all()
+        menu.popup_at_pointer(event)
+        return True
+
+
 # --------------------------------------------------------------------------
 # Il pannello laterale dei comandi
 # --------------------------------------------------------------------------
@@ -1171,9 +1467,10 @@ class Tab(Gtk.Overlay):
         term.set_allow_hyperlink(True)
         term.set_cursor_shape(Vte.CursorShape.IBEAM)
         try:
-            regex = Vte.Regex.new_for_match(URL_PATTERN, -1, PCRE2_MULTILINE)
-            tag = term.match_add_regex(regex, 0)
-            term.match_set_cursor_name(tag, "pointer")
+            for pattern in (URL_PATTERN, PATH_PATTERN):
+                regex = Vte.Regex.new_for_match(pattern, -1, PCRE2_MULTILINE)
+                tag = term.match_add_regex(regex, 0)
+                term.match_set_cursor_name(tag, "pointer")
         except Exception:
             pass
         term.connect("window-title-changed", self.on_title)
@@ -1542,13 +1839,14 @@ class Window(Gtk.ApplicationWindow):
         super().__init__(application=app, title=TITLE)
         self.get_style_context().add_class("conchiglia")
         self.panel_widened = 0     # di quanti punti il pannello ha allargato la finestra
+        self.tree_widened = 0      # e di quanti l'albero delle cartelle
         # La vista affiancata: tutte le schede insieme, una accanto all'altra.
         self.side_by_side = False
         self.tiled = []            # le schede affiancate, nell'ordine in cui si vedono
         self.active = None         # quella che ha la tastiera
         self.moving = False        # vero mentre le schede passano da una vista all'altra
         self.tile_unit = (0, 0)    # quanto era grande il terminale prima di affiancare
-        self.tile_base = None      # (larghezza, altezza, pannello) della finestra prima di affiancare
+        self.tile_base = None      # (larghezza, altezza, pannelli) della finestra prima di affiancare
 
         self.bar = Gtk.HeaderBar(show_close_button=True, title=TITLE)
         self.bar.get_style_context().add_class("conchiglia")
@@ -1562,6 +1860,13 @@ class Window(Gtk.ApplicationWindow):
         self.tile_button.set_tooltip_text(tr("Side by side: all the terminals at once (F8)"))
         self.tile_button.set_focus_on_click(False)
         self.bar.pack_start(self.tile_button)
+        self.tree_button = Gtk.ToggleButton()
+        self.tree_button.set_image(Gtk.Image.new_from_icon_name(
+            "folder-symbolic", Gtk.IconSize.BUTTON))
+        self.tree_button.set_relief(Gtk.ReliefStyle.NONE)
+        self.tree_button.set_tooltip_text(tr("Folder tree (F6)"))
+        self.tree_button.set_focus_on_click(False)
+        self.bar.pack_start(self.tree_button)
         self.panel_button = Gtk.ToggleButton()
         self.panel_button.set_image(Gtk.Image.new_from_icon_name(
             "view-list-symbolic", Gtk.IconSize.BUTTON))
@@ -1569,6 +1874,9 @@ class Window(Gtk.ApplicationWindow):
         self.panel_button.set_tooltip_text(tr("Command panel (F9)"))
         self.panel_button.set_focus_on_click(False)
         self.bar.pack_end(self.panel_button)
+        settings = icon_button("emblem-system-symbolic", tr("Settings (Ctrl+,)"))
+        settings.connect("clicked", lambda *_: self.open_settings())
+        self.bar.pack_end(settings)
         # L'AI sul prompt: accesa, quello che si scrive a parole diventa un comando.
         self.ai_button = Gtk.ToggleButton(label="✦ AI")
         self.ai_button.set_relief(Gtk.ReliefStyle.NONE)
@@ -1666,18 +1974,28 @@ class Window(Gtk.ApplicationWindow):
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         left.pack_start(self.ask_revealer, False, False, 0)
         left.pack_start(self.views, True, True, 0)
+        self.tree = FileTree(self)
+        self.tree_revealer = Gtk.Revealer()
+        self.tree_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_RIGHT)
+        self.tree_revealer.set_transition_duration(420)
+        self.tree_revealer.add(self.tree)
+
         body = Gtk.Box()
+        body.pack_start(self.tree_revealer, False, False, 0)
         body.pack_start(left, True, True, 0)
         body.pack_start(self.panel_revealer, False, False, 0)
         self.add(body)
 
         self.panel_button.connect("toggled", self.on_panel_toggled)
         self.tile_button.connect("toggled", self.on_tile_toggled)
+        self.tree_button.connect("toggled", self.on_tree_toggled)
         self.connect("delete-event", self.on_delete)
         self.new_tab(directory or os.path.expanduser("~"))
         if app.state.get("pannello", True):
             # Si apre un attimo dopo la finestra, così si vede entrare.
             GLib.timeout_add(350, lambda: self.panel_button.set_active(True) or False)
+        if app.state.get("albero", False):
+            GLib.timeout_add(350, lambda: self.tree_button.set_active(True) or False)
 
     # ---- schede --------------------------------------------------------------
 
@@ -1759,6 +2077,7 @@ class Window(Gtk.ApplicationWindow):
         if self.moving:
             return
         self.set_window_title(tab.title)
+        GLib.idle_add(lambda: self.sync_tree() or False)
         # La scheda che arriva compare in dissolvenza.
         play_class(tab, "appare", 450)
         GLib.idle_add(lambda: tab.term.grab_focus() or False)
@@ -1766,6 +2085,7 @@ class Window(Gtk.ApplicationWindow):
     def tab_title_changed(self, tab):
         if tab is self.current_tab():
             self.set_window_title(tab.title)
+            self.sync_tree()
 
     def set_window_title(self, title):
         self.bar.set_title(title)
@@ -1829,6 +2149,7 @@ class Window(Gtk.ApplicationWindow):
                 context.remove_class("attivo")
         if self.active is not None:
             self.set_window_title(self.active.title)
+            self.sync_tree()
 
     def tab_focused(self, tab):
         if self.side_by_side and not self.moving and tab in self.tiled and tab is not self.active:
@@ -1849,7 +2170,7 @@ class Window(Gtk.ApplicationWindow):
     def size_without_tiles(self):
         """Quanto sarebbe grande la finestra con una scheda sola (il pannello può essere cambiato)."""
         width, height, panel = self.tile_base
-        return width + self.panel_widened - panel, height
+        return width + self.panel_widened + self.tree_widened - panel, height
 
     def fit_window_to_tiles(self):
         """Allarga la finestra perché ogni terminale resti comodo, finché c'è schermo."""
@@ -1875,7 +2196,8 @@ class Window(Gtk.ApplicationWindow):
 
     def tile_all(self):
         self.tile_unit = (self.views.get_allocated_width(), self.views.get_allocated_height())
-        self.tile_base = (*self.get_size(), self.panel_widened) if self.free_size() else None
+        self.tile_base = ((*self.get_size(), self.panel_widened + self.tree_widened)
+                          if self.free_size() else None)
         if self.notebook.get_n_pages() == 1:
             self.new_tab()      # con una scheda sola non c'è niente da affiancare: ne apre un'altra
         current = self.current_tab()
@@ -1974,6 +2296,8 @@ class Window(Gtk.ApplicationWindow):
             except (TypeError, ValueError):
                 status, duration = 0, 0.0
             tab.command_finished(status)
+            if tab is self.current_tab():
+                self.sync_tree(refresh=True)
             self.panel.command_finished(event_id, status, duration)
             self.get_application().control.command_finished(tab, status, duration)
         elif kind == "ai":
@@ -2205,6 +2529,50 @@ class Window(Gtk.ApplicationWindow):
             app.state["pannello"] = shown
             save_state(app.state)
 
+    def sync_tree(self, refresh=False):
+        """L'albero mostra la cartella in cui si trova la shell della scheda in uso."""
+        if not self.tree_button.get_active():
+            return
+        tab = self.current_tab()
+        directory = tab.directory() if tab is not None else None
+        if directory:
+            self.tree.show_folder(directory, refresh)
+
+    def on_tree_toggled(self, button):
+        shown = button.get_active()
+        if shown:
+            if not self.tree_widened and self.free_size():
+                extra = max(TREE_WIDTH, self.tree.get_preferred_width()[1])
+                width, height = self.get_size()
+                self.resize(width + extra, height)
+                self.tree_widened = extra
+            self.sync_tree(refresh=True)
+            self.tree_revealer.set_reveal_child(True)
+        else:
+            self.tree_revealer.set_reveal_child(False)
+            self.focus_terminal()
+            GLib.timeout_add(self.tree_revealer.get_transition_duration() + 40,
+                             self.narrow_after_tree)
+        app = self.get_application()
+        if app.state.get("albero", False) != shown:
+            app.state["albero"] = shown
+            save_state(app.state)
+
+    def narrow_after_tree(self):
+        if (self.tree_widened and not self.tree_button.get_active()
+                and self.free_size()):
+            width, height = self.get_size()
+            self.resize(max(300, width - self.tree_widened), height)
+        if not self.tree_button.get_active():
+            self.tree_widened = 0
+        return False
+
+    def open_settings(self):
+        dialog = Settings(self)
+        dialog.run()
+        dialog.destroy()
+        self.focus_terminal()
+
     def narrow_after_hide(self):
         if (self.panel_widened and not self.panel_button.get_active()
                 and self.free_size()):
@@ -2266,6 +2634,12 @@ class Window(Gtk.ApplicationWindow):
         if key == "F7":
             self.ai_button.set_active(not self.ai_button.get_active())
             return True
+        if key == "F6":
+            self.tree_button.set_active(not self.tree_button.get_active())
+            return True
+        if ctrl and key == "comma":
+            self.open_settings()
+            return True
         if key in ("Return", "KP_Enter", "ISO_Enter") and not alt and not shift:
             return self.on_enter(tab, ctrl)
         if tab is not None and tab.ai_waiting is not None and (
@@ -2315,6 +2689,16 @@ class Window(Gtk.ApplicationWindow):
             link = term.hyperlink_check_event(event)
             if not link:
                 link, _tag = term.match_check_event(event)
+            if link and link.startswith(("/", "~/")):
+                # Una riga che comincia come un percorso: si apre se il file c'è davvero
+                # (dopo il nome può esserci altro testo, che si toglie un pezzo alla volta).
+                path = os.path.expanduser(link)
+                while path and not os.path.lexists(path) and " " in path:
+                    path = path.rsplit(" ", 1)[0].rstrip()
+                if path and os.path.lexists(path):
+                    open_path(self, path, event.time)
+                    return True
+                return False
             if link:
                 try:
                     Gtk.show_uri_on_window(self, link, event.time)
@@ -2339,6 +2723,9 @@ class Window(Gtk.ApplicationWindow):
             None,
             (tr("Hide commands") if panel_shown else tr("Show commands"), True,
              lambda *_: self.panel_button.set_active(not panel_shown)),
+            (tr("Hide the folder tree") if self.tree_button.get_active()
+             else tr("Show the folder tree"), True,
+             lambda *_: self.tree_button.set_active(not self.tree_button.get_active())),
         )
         for entry in entries:
             if entry is None:
@@ -2350,9 +2737,9 @@ class Window(Gtk.ApplicationWindow):
             item.connect("activate", action)
             menu.append(item)
         app = self.get_application()
-        ai_settings = Gtk.MenuItem(label=tr("AI settings…"))
-        ai_settings.connect("activate", lambda *_: app.open_ai_settings(self))
-        menu.append(ai_settings)
+        settings = Gtk.MenuItem(label=tr("Settings…"))
+        settings.connect("activate", lambda *_: self.open_settings())
+        menu.append(settings)
         animations = Gtk.CheckMenuItem(label=tr("Animations"))
         animations.set_active(app.state.get("animazioni", True))
         animations.connect("toggled", lambda item: app.set_effects(item.get_active()))
@@ -2366,6 +2753,106 @@ class Window(Gtk.ApplicationWindow):
 # --------------------------------------------------------------------------
 # Le impostazioni dell'assistente AI
 # --------------------------------------------------------------------------
+
+
+class Settings(Gtk.Dialog):
+    """Tutte le scelte in un posto solo. Ogni cambiamento vale subito."""
+
+    def __init__(self, window):
+        super().__init__(title=tr("Settings"), transient_for=window, modal=True)
+        self.owner = window
+        app = self.app = window.get_application()
+        self.add_button(tr("Close"), Gtk.ResponseType.CLOSE)
+        self.set_default_size(460, -1)
+        self.set_resizable(False)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.set_border_width(18)
+        self.get_content_area().add(box)
+
+        def section(text):
+            label = Gtk.Label(xalign=0)
+            label.set_markup(f"<b>{GLib.markup_escape_text(text)}</b>")
+            label.set_margin_top(12 if box.get_children() else 0)
+            label.set_margin_bottom(4)
+            box.pack_start(label, False, False, 0)
+
+        def row(text, widget, hint=""):
+            line = Gtk.Box(spacing=16)
+            texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            texts.set_valign(Gtk.Align.CENTER)
+            texts.pack_start(Gtk.Label(label=text, xalign=0), False, False, 0)
+            if hint:
+                small = Gtk.Label(label=hint, xalign=0)
+                small.set_line_wrap(True)
+                small.set_max_width_chars(44)
+                small.get_style_context().add_class("dim-label")
+                small.get_style_context().add_class("nota")
+                texts.pack_start(small, False, False, 0)
+            line.pack_start(texts, True, True, 0)
+            widget.set_valign(Gtk.Align.CENTER)
+            line.pack_start(widget, False, False, 0)
+            line.set_margin_top(5)
+            line.set_margin_bottom(5)
+            box.pack_start(line, False, False, 0)
+
+        def switch(active, changed):
+            control = Gtk.Switch()
+            control.set_active(bool(active))
+            control.connect("notify::active", lambda sw, _p: changed(sw.get_active()))
+            return control
+
+        section(tr("Look"))
+        themes = Gtk.ComboBoxText()
+        for name, label in (("mare", tr("Sea (blue)")), ("tramonto", tr("Sunset (orange and pink)")),
+                            ("bosco", tr("Forest (green)"))):
+            themes.append(name, label)
+        themes.set_active_id(current_theme())
+        themes.connect("changed", lambda combo: self.set_theme(combo.get_active_id()))
+        row(tr("Colours"), themes)
+        row(tr("Animations"), switch(app.state.get("animazioni", True), app.set_effects),
+            tr("The line that fills when a command runs, the fades, the light at the top."))
+
+        section(tr("Side panels"))
+        row(tr("Folder tree on the left"),
+            switch(window.tree_button.get_active(), window.tree_button.set_active),
+            tr("Follows the shell: it shows the folder you are in."))
+        row(tr("Show hidden files in the tree"),
+            switch(app.state.get("nascosti", False), self.set_hidden),
+            tr("Those whose name starts with a dot."))
+        row(tr("Command panel on the right"),
+            switch(window.panel_button.get_active(), window.panel_button.set_active))
+
+        section(tr("AI"))
+        self.ai_switch = switch(window.ai_button.get_active(), self.set_ai)
+        row(tr("AI on the prompt"), self.ai_switch,
+            tr("Write what you want in plain words and press Enter."))
+        provider = Gtk.Button(label=tr("Choose…"))
+        provider.connect("clicked", lambda *_: app.open_ai_settings(self))
+        row(tr("Provider, model and key"), provider)
+        self.show_all()
+
+    def set_theme(self, name):
+        if name not in THEMES or name == current_theme():
+            return
+        try:
+            os.makedirs(config_dir(), exist_ok=True)
+            with open(theme_file(), "w", encoding="utf-8") as f:
+                f.write(name + "\n")
+        except OSError:
+            return
+        self.app.on_theme_changed()
+
+    def set_hidden(self, shown):
+        self.app.state["nascosti"] = bool(shown)
+        save_state(self.app.state)
+        self.owner.sync_tree(refresh=True)
+
+    def set_ai(self, active):
+        button = self.owner.ai_button
+        if button.get_active() != active:
+            button.set_active(active)
+        if self.ai_switch.get_active() != button.get_active():   # senza chiave non si accende
+            self.ai_switch.set_active(button.get_active())
 
 
 class AISettings(Gtk.Dialog):
@@ -3169,6 +3656,32 @@ class App(Gtk.Application):
         .pannello {{
             background-color: {panel};
             border-left: 1px solid alpha({fg}, 0.08);
+        }}
+        .albero {{
+            background-color: {panel};
+            border-right: 1px solid alpha({fg}, 0.08);
+        }}
+        .albero .titolo {{
+            color: {accent};
+            font-weight: bold;
+        }}
+        .albero .nota {{
+            color: alpha({fg}, 0.5);
+            font-size: smaller;
+        }}
+        .albero scrolledwindow, .albero treeview.view {{
+            background-color: transparent;
+            color: alpha({fg}, 0.85);
+        }}
+        .albero treeview.view:hover {{
+            background-color: alpha({fg}, 0.06);
+        }}
+        .albero treeview.view:selected {{
+            background-color: alpha({accent}, 0.20);
+            color: {fg};
+        }}
+        .albero treeview.appare {{
+            animation: dissolvenza 450ms ease-out;
         }}
         .pannello.occupato {{
             animation: rifiuto 500ms ease-out;

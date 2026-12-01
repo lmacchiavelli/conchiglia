@@ -2318,6 +2318,7 @@ class Shell:
         while True:
             self.reap()
             self.forget_commands()
+            self._sync_theme()
             if show_header:
                 # Se l'ultimo output non finiva con un a capo, lo segnalo e vado
                 # a capo; altrimenti questa riga si cancella da sola.
@@ -2340,6 +2341,16 @@ class Shell:
             self._notify("end", status=self.status,
                          dur=round(self.last_duration, 3))
             show_header = True
+
+    def _sync_theme(self):
+        """Se il tema è stato cambiato altrove (un'altra scheda, le impostazioni), lo adotta."""
+        try:
+            with open(os.path.join(config_dir(), "tema"), encoding="utf-8") as f:
+                name = f.read().strip()
+        except OSError:
+            return
+        if name in THEMES and name != self.style.name:
+            self.style.use(name)
 
     def _notify(self, kind, **data):
         """Dice alla finestra di Conchiglia (se c'è) che cosa sta succedendo.
