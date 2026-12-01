@@ -7,6 +7,7 @@ pannello laterale con i comandi: recenti, preferiti, quelli della shell e
 quelli suggeriti da un'AI a scelta (con la propria chiave).
 """
 
+import hashlib
 import json
 import math
 import os
@@ -27,7 +28,8 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("Vte", "2.91")
-from gi.repository import Gdk, Gio, GLib, Gtk, Pango, Vte  # noqa: E402
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, Vte  # noqa: E402
 
 # --------------------------------------------------------------------------
 # Language: English, or Italian when the system language is Italian.
@@ -219,12 +221,18 @@ IT = {
         "Aspetto",
     "Colours":
         "Colori",
-    "Translucent window":
-        "Finestra traslucida",
-    "What is behind the window shows through. The text stays solid.":
-        "Si vede quello che c'è dietro la finestra. Il testo resta pieno.",
-    "Transparency":
-        "Trasparenza",
+    "Window background":
+        "Sfondo della finestra",
+    "Solid":
+        "Opaco",
+    "Translucent":
+        "Traslucido",
+    "Frosted glass":
+        "Vetro smerigliato",
+    "Translucent shows what is behind the window. Frosted glass shows a blurred copy of your desktop wallpaper instead.":
+        "Traslucido lascia vedere quello che c'è dietro la finestra. Vetro smerigliato mostra invece una copia sfocata dello sfondo del tuo desktop.",
+    "How much shows through":
+        "Quanto si vede attraverso",
     "Sea (blue)":
         "Mare (azzurro)",
     "Sunset (orange and pink)":
@@ -1094,6 +1102,112 @@ def is_text_file(path):
     except UnicodeDecodeError as error:
         return error.start >= len(data) - 4      # solo un carattere tagliato a metà in fondo
     return True
+
+
+# --------------------------------------------------------------------------
+# Il fondo «smerigliato»
+# --------------------------------------------------------------------------
+# Una finestra non può sfocare quello che ha dietro: lo può fare solo il
+# desktop, e GNOME non lo offre. Il vetro smerigliato si imita allora con una
+# copia molto sfocata dello sfondo del desktop, più una grana leggera.
+
+
+def cache_dir():
+    return os.path.join(GLib.get_user_cache_dir(), "conchiglia")
+
+
+def wallpaper_path():
+    """Il file che fa da sfondo al desktop, se c'è e si può leggere."""
+    try:
+        source = Gio.SettingsSchemaSource.get_default()
+        if source is None or source.lookup("org.gnome.desktop.background", True) is None:
+            return None
+        settings = Gio.Settings.new("org.gnome.desktop.background")
+        keys = ["picture-uri"]
+        if source.lookup("org.gnome.desktop.interface", True) is not None and Gio.Settings.new(
+                "org.gnome.desktop.interface").get_string("color-scheme") == "prefer-dark":
+            keys.insert(0, "picture-uri-dark")
+        for key in keys:
+            path = Gio.File.new_for_uri(settings.get_string(key)).get_path()
+            if path and os.path.isfile(path):
+                return path
+    except Exception:
+        pass
+    return None
+
+
+def blur_line(values, radius):
+    """La media mobile di una riga di numeri (ai bordi ripete l'ultimo valore)."""
+    count = len(values)
+    last = count - 1
+    total = sum(values[min(last, max(0, i))] for i in range(-radius, radius + 1))
+    width = 2 * radius + 1
+    result = [0] * count
+    for i in range(count):
+        result[i] = total // width
+        total += values[min(last, i + radius + 1)] - values[max(0, i - radius)]
+    return result
+
+
+def frosted_image():
+    """Il percorso di una copia piccola e molto sfocata dello sfondo del desktop (None se non si può)."""
+    path = wallpaper_path()
+    if path is None:
+        return None
+    try:
+        stamp = f"{path}:{os.stat(path).st_mtime_ns}".encode()
+        target = os.path.join(cache_dir(), "vetro-" + hashlib.sha1(stamp).hexdigest()[:12] + ".png")
+        if os.path.exists(target):
+            return target
+        picture = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 160, 160, True)
+        width, height = picture.get_width(), picture.get_height()
+        channels, stride = picture.get_n_channels(), picture.get_rowstride()
+        data = picture.get_pixels()
+        # Un piano per colore; tre passate di media, in orizzontale e in verticale,
+        # danno una sfocatura morbida come quella di un vetro.
+        planes = [[[data[y * stride + x * channels + c] for x in range(width)]
+                   for y in range(height)] for c in range(3)]
+        radius = max(4, width // 14)
+        for _ in range(3):
+            for plane in planes:
+                for y in range(height):
+                    plane[y] = blur_line(plane[y], radius)
+                for x in range(width):
+                    column = blur_line([plane[y][x] for y in range(height)], radius)
+                    for y in range(height):
+                        plane[y][x] = column[y]
+        pixels = bytes(planes[c][y][x] for y in range(height) for x in range(width) for c in range(3))
+        blurred = GdkPixbuf.Pixbuf.new_from_bytes(
+            GLib.Bytes.new(pixels), GdkPixbuf.Colorspace.RGB, False, 8, width, height, width * 3)
+        os.makedirs(cache_dir(), exist_ok=True)
+        for name in os.listdir(cache_dir()):          # le copie di sfondi che non ci sono più
+            if name.startswith("vetro-"):
+                os.unlink(os.path.join(cache_dir(), name))
+        blurred.savev(target, "png", [], [])
+        return target
+    except Exception:
+        return None
+
+
+def grain_image():
+    """Il percorso di una piccola trama di puntini quasi trasparenti: la grana del vetro."""
+    target = os.path.join(cache_dir(), "grana.png")
+    if os.path.exists(target):
+        return target
+    try:
+        size = 128
+        noise = os.urandom(size * size)
+        pixels = bytearray()
+        for value in noise:
+            shade = 255 if value & 1 else 0             # puntini chiari e scuri
+            pixels += bytes((shade, shade, shade, (value >> 1) % 16))
+        grain = GdkPixbuf.Pixbuf.new_from_bytes(
+            GLib.Bytes.new(bytes(pixels)), GdkPixbuf.Colorspace.RGB, True, 8, size, size, size * 4)
+        os.makedirs(cache_dir(), exist_ok=True)
+        grain.savev(target, "png", [], [])
+        return target
+    except Exception:
+        return None
 
 
 def prompt_path(path, base=None):
@@ -3450,18 +3564,24 @@ class Settings(Gtk.Dialog):
         row(tr("Colours"), themes)
         row(tr("Animations"), switch(app.state.get("animazioni", True), app.set_effects),
             tr("The line that fills when a command runs, the fades, the light at the top."))
-        self.glass = switch(app.state.get("traslucida", False), self.set_glass)
-        row(tr("Translucent window"), self.glass,
-            tr("What is behind the window shows through. The text stays solid."))
+        self.glass = Gtk.ComboBoxText()
+        for mode, label in (("opaco", tr("Solid")), ("traslucido", tr("Translucent")),
+                            ("smerigliato", tr("Frosted glass"))):
+            self.glass.append(mode, label)
+        self.glass.set_active_id(app.background_mode())
+        self.glass.connect("changed", lambda combo: self.set_glass(combo.get_active_id()))
+        row(tr("Window background"), self.glass,
+            tr("Translucent shows what is behind the window. Frosted glass shows a blurred "
+               "copy of your desktop wallpaper instead."))
         self.clearness = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 60, 1)
         self.clearness.set_value(round((1 - app.opacity_setting()) * 100))
         self.clearness.set_size_request(220, -1)
         self.clearness.set_value_pos(Gtk.PositionType.RIGHT)
         self.clearness.connect("format-value", lambda _scale, value: f"{int(value)}%")
-        self.clearness.connect("value-changed", lambda scale: app.set_translucency(
+        self.clearness.connect("value-changed", lambda scale: app.set_background(
             opacity=1 - scale.get_value() / 100))
-        self.clearness.set_sensitive(self.glass.get_active())
-        row(tr("Transparency"), self.clearness)
+        self.clearness.set_sensitive(app.background_mode() != "opaco")
+        row(tr("How much shows through"), self.clearness)
 
         section(tr("Side panels"))
         row(tr("Folder tree on the left"),
@@ -3526,9 +3646,9 @@ class Settings(Gtk.Dialog):
             self.app.state["editor"] = chosen
             save_state(self.app.state)
 
-    def set_glass(self, on):
-        self.clearness.set_sensitive(on)
-        self.app.set_translucency(on=on)
+    def set_glass(self, mode):
+        self.clearness.set_sensitive(mode != "opaco")
+        self.app.set_background(mode=mode)
 
     def set_hidden(self, shown):
         self.app.state["nascosti"] = bool(shown)
@@ -4060,26 +4180,28 @@ class App(Gtk.Application):
         self.state["animazioni"] = bool(enabled)
         save_state(self.state)
 
-    def opacity(self):
-        """Quanto è pieno lo sfondo delle finestre: 1 è opaco, meno lascia vedere quello che c'è dietro."""
-        if not self.state.get("traslucida", False):
-            return 1.0
-        try:
-            value = float(self.state.get("opacita", 0.85))
-        except (TypeError, ValueError):
-            value = 0.85
-        return min(1.0, max(0.4, value))
+    def background_mode(self):
+        """Com'è lo sfondo delle finestre: "opaco", "traslucido" oppure "smerigliato"."""
+        mode = self.state.get("sfondo")
+        if mode not in ("opaco", "traslucido", "smerigliato"):
+            mode = "traslucido" if self.state.get("traslucida") else "opaco"
+        return mode
 
     def opacity_setting(self):
-        """Il valore scelto con la barra, anche quando la finestra è opaca."""
+        """Il valore scelto con la barra: quanto resta pieno il colore dello sfondo."""
         try:
             return min(1.0, max(0.4, float(self.state.get("opacita", 0.85))))
         except (TypeError, ValueError):
             return 0.85
 
-    def set_translucency(self, on=None, opacity=None):
-        if on is not None:
-            self.state["traslucida"] = bool(on)
+    def opacity(self):
+        """Quanto è pieno il colore dello sfondo: 1 è opaco, meno lascia vedere quello che c'è sotto."""
+        return 1.0 if self.background_mode() == "opaco" else self.opacity_setting()
+
+    def set_background(self, mode=None, opacity=None):
+        if mode in ("opaco", "traslucido", "smerigliato"):
+            self.state["sfondo"] = mode
+            self.state.pop("traslucida", None)
         if opacity is not None:
             self.state["opacita"] = round(min(1.0, max(0.4, float(opacity))), 3)
         save_state(self.state)
@@ -4199,6 +4321,40 @@ class App(Gtk.Application):
         side = panel if solid else f"alpha({panel}, 0.45)"
         gaps = f"alpha({fg}, 0.12)" if solid else "transparent"
         frame = "none" if solid else f"inset 0 0 0 1px alpha({fg}, 0.10)"
+        glass = ""
+        if self.background_mode() == "smerigliato":
+            # Niente di trasparente davvero: sotto a tutto c'è la copia sfocata dello
+            # sfondo del desktop, velata dal colore del tema e da una grana leggera.
+            tint = f"alpha({bg}, {opacity:.3f})"
+            layers = [(f"linear-gradient({tint}, {tint})", "auto", "no-repeat")]
+            grain = grain_image()
+            if grain:
+                layers.append((f'url("{GLib.filename_to_uri(grain, None)}")', "auto", "repeat"))
+            image = frosted_image()
+            if image:
+                layers.append((f'url("{GLib.filename_to_uri(image, None)}")', "cover", "no-repeat"))
+            else:
+                layers.append((f"linear-gradient(135deg, {accent}, {theme['palette'][5]})",
+                               "auto", "no-repeat"))
+            back = "transparent"
+            paint = f"""
+            background-color: {bg};
+            background-image: {", ".join(layer[0] for layer in layers)};
+            background-size: {", ".join(layer[1] for layer in layers)};
+            background-repeat: {", ".join(layer[2] for layer in layers)};"""
+            # Di solito lo dipinge la cornice della finestra, che sta sotto a tutto, barra
+            # del titolo compresa. Ingrandita o a tutto schermo la cornice non c'è: lo
+            # dipingono la finestra e la barra, allineati in alto perché combacino.
+            glass = f"""
+        window.conchiglia decoration {{{paint}
+            background-position: center;
+        }}
+        window.conchiglia.maximized, window.conchiglia.fullscreen,
+        window.conchiglia.maximized headerbar.conchiglia,
+        window.conchiglia.fullscreen headerbar.conchiglia {{{paint}
+            background-position: center top;
+        }}
+            """
         green, red, amber, violet = (theme["palette"][i] for i in (2, 1, 3, 5))
         css = f"""
         @keyframes dissolvenza {{
@@ -4489,6 +4645,7 @@ class App(Gtk.Application):
         .pannello stackswitcher button:checked {{
             color: {accent};
         }}
+        {glass}
         """
         self.css.load_from_data(css.encode())
 
