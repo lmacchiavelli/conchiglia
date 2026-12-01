@@ -41,7 +41,8 @@ Conchiglia is three Python files with no third-party Python packages:
 - **Folder tree** on the left (F6): it follows the shell and shows the folder you are in, refreshed after every command. Double-click a folder to `cd` into it, double-click a file to open it; right-click to write its name on the prompt or copy its path. Off by default.
 - **A text editor of its own**: open a file and it appears above the terminal, one tab per file, in the colours of the theme. Save, find, undo and redo, automatic indentation, a warning before you lose unsaved changes or overwrite a file another program changed. It is deliberately simple — no syntax colours — so in the settings you can choose another program instead: the system's usual one, a graphical editor such as VS Code, or a terminal editor such as nano, which then runs inside a tab. Whatever you choose is used by a double click in the tree, by Ctrl+click on a path and by the shell's `edit file` command. Files that are not text (images, PDFs) always open with the system's program.
 - **Clickable paths**: Ctrl+click a line that is a file path — such as the ones `find` prints — to open the file.
-- **Settings** in one place (the gear, or Ctrl+,): colours, animations, side panels, hidden files, editor, AI.
+- **Translucent window**: a switch and a slider in the settings make the background see-through, from opaque to 60% transparent. Only the background changes — it is drawn once, through the window's alpha channel — so text stays solid and readable; the side panels stay a little more solid than the terminal.
+- **Settings** in one place (the gear, or Ctrl+,): colours, transparency, animations, side panels, hidden files, editor, AI.
 - **Command panel** on the right, with three pages:
   - *Recent* — commands appear live as you run them, with a spinner, then ✔ or ✘, the exit status and the duration.
   - *Favourites* — star a command to keep it, or type one in.
@@ -210,6 +211,7 @@ The window starts each shell with two extra environment variables: the path of a
 - No `if`, `for`, `while`, functions or `( )` subshells yet: it is an interactive shell, not a scripting language. Run scripts with `bash script.sh`.
 - Not a login shell; your default shell stays what it was.
 - Linux only so far. The window needs GTK 3 and VTE.
+- The translucent window is plain transparency: what is behind is not blurred, because GNOME gives applications no way to ask for that. The fade-in of new output is switched off while the window is translucent.
 - The built-in editor is plain: no syntax colours, no line numbers in the margin (the status line shows line and column), UTF-8 files up to 5 MB.
 - Two languages so far, English and Italian. A new one is a dictionary next to the `IT` table at the top of each file. Code comments are still mostly in Italian.
 - The MCP server was tested with a scripted MCP client, not yet with every real one.

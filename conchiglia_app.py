@@ -219,6 +219,12 @@ IT = {
         "Aspetto",
     "Colours":
         "Colori",
+    "Translucent window":
+        "Finestra traslucida",
+    "What is behind the window shows through. The text stays solid.":
+        "Si vede quello che c'è dietro la finestra. Il testo resta pieno.",
+    "Transparency":
+        "Trasparenza",
     "Sea (blue)":
         "Mare (azzurro)",
     "Sunset (orange and pink)":
@@ -2153,6 +2159,12 @@ class Tab(Gtk.Overlay):
         term.set_color_cursor_foreground(rgba(theme["bg"]))
         term.set_color_highlight(rgba(theme["select"]))
         term.set_color_highlight_foreground(rgba(theme["palette"][15]))
+        # Con la finestra traslucida il terminale non dipinge il suo sfondo:
+        # lo fa la finestra, una volta sola, e il testo resta pieno.
+        try:
+            term.set_clear_background(self.owner.get_application().opacity() >= 0.995)
+        except AttributeError:
+            pass
 
 
     # ---- effetti sopra il terminale ------------------------------------------------------
@@ -2171,6 +2183,8 @@ class Tab(Gtk.Overlay):
     def add_effect(self, kind, **fields):
         if not self.effects_on():
             return None
+        if kind == "veil" and self.owner.get_application().opacity() < 0.995:
+            return None     # il velo è opaco: su uno sfondo traslucido si vedrebbe come una macchia
         now = GLib.get_monotonic_time() / 1000
         effect = dict(fields, kind=kind, t0=now, parts=[])
         for name in self.PARTS[kind]:
@@ -2346,6 +2360,11 @@ class Window(Gtk.ApplicationWindow):
     def __init__(self, app, directory=None):
         super().__init__(application=app, title=TITLE)
         self.get_style_context().add_class("conchiglia")
+        # Serve un canale alfa per poter rendere traslucido lo sfondo.
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual is not None and screen.is_composited():
+            self.set_visual(visual)
         self.panel_widened = 0     # di quanti punti il pannello ha allargato la finestra
         self.tree_widened = 0      # e di quanti l'albero delle cartelle
         self.editor_grown = 0      # di quanti punti l'editor ha alzato la finestra
@@ -3431,6 +3450,18 @@ class Settings(Gtk.Dialog):
         row(tr("Colours"), themes)
         row(tr("Animations"), switch(app.state.get("animazioni", True), app.set_effects),
             tr("The line that fills when a command runs, the fades, the light at the top."))
+        self.glass = switch(app.state.get("traslucida", False), self.set_glass)
+        row(tr("Translucent window"), self.glass,
+            tr("What is behind the window shows through. The text stays solid."))
+        self.clearness = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 60, 1)
+        self.clearness.set_value(round((1 - app.opacity_setting()) * 100))
+        self.clearness.set_size_request(220, -1)
+        self.clearness.set_value_pos(Gtk.PositionType.RIGHT)
+        self.clearness.connect("format-value", lambda _scale, value: f"{int(value)}%")
+        self.clearness.connect("value-changed", lambda scale: app.set_translucency(
+            opacity=1 - scale.get_value() / 100))
+        self.clearness.set_sensitive(self.glass.get_active())
+        row(tr("Transparency"), self.clearness)
 
         section(tr("Side panels"))
         row(tr("Folder tree on the left"),
@@ -3494,6 +3525,10 @@ class Settings(Gtk.Dialog):
         if self.app.state.get("editor", "conchiglia") != chosen:
             self.app.state["editor"] = chosen
             save_state(self.app.state)
+
+    def set_glass(self, on):
+        self.clearness.set_sensitive(on)
+        self.app.set_translucency(on=on)
 
     def set_hidden(self, shown):
         self.app.state["nascosti"] = bool(shown)
@@ -4025,6 +4060,31 @@ class App(Gtk.Application):
         self.state["animazioni"] = bool(enabled)
         save_state(self.state)
 
+    def opacity(self):
+        """Quanto è pieno lo sfondo delle finestre: 1 è opaco, meno lascia vedere quello che c'è dietro."""
+        if not self.state.get("traslucida", False):
+            return 1.0
+        try:
+            value = float(self.state.get("opacita", 0.85))
+        except (TypeError, ValueError):
+            value = 0.85
+        return min(1.0, max(0.4, value))
+
+    def opacity_setting(self):
+        """Il valore scelto con la barra, anche quando la finestra è opaca."""
+        try:
+            return min(1.0, max(0.4, float(self.state.get("opacita", 0.85))))
+        except (TypeError, ValueError):
+            return 0.85
+
+    def set_translucency(self, on=None, opacity=None):
+        if on is not None:
+            self.state["traslucida"] = bool(on)
+        if opacity is not None:
+            self.state["opacita"] = round(min(1.0, max(0.4, float(opacity))), 3)
+        save_state(self.state)
+        self.on_theme_changed()
+
     def links_changed(self):
         """Mostra o nasconde, in ogni finestra, la spia dell'AI collegata."""
         links = [link for link in self.control.links if link.allowed] if self.control else []
@@ -4129,6 +4189,16 @@ class App(Gtk.Application):
         theme = THEMES.get(name, THEMES[DEFAULT_THEME])
         bg, fg, accent, panel = (theme[k] for k in ("bg", "fg", "accent", "panel"))
         cursor, select = theme["cursor"], theme["select"]
+        # Con la finestra traslucida lo sfondo lo dipinge solo la finestra, con il
+        # suo canale alfa; quello che le sta sopra è trasparente, sennò gli strati
+        # si sommerebbero e ogni zona avrebbe una trasparenza diversa.
+        opacity = self.opacity()
+        solid = opacity >= 0.995
+        back = bg if solid else f"alpha({bg}, {opacity:.3f})"
+        layer = bg if solid else "transparent"
+        side = panel if solid else f"alpha({panel}, 0.45)"
+        gaps = f"alpha({fg}, 0.12)" if solid else "transparent"
+        frame = "none" if solid else f"inset 0 0 0 1px alpha({fg}, 0.10)"
         green, red, amber, violet = (theme["palette"][i] for i in (2, 1, 3, 5))
         css = f"""
         @keyframes dissolvenza {{
@@ -4141,14 +4211,17 @@ class App(Gtk.Application):
         }}
         @keyframes rifiuto {{
             from {{ background-color: alpha({red}, 0.30); }}
-            to   {{ background-color: {panel}; }}
+            to   {{ background-color: {side}; }}
         }}
 
-        window.conchiglia, window.conchiglia .scheda {{
-            background-color: {bg};
+        window.conchiglia {{
+            background-color: {back};
+        }}
+        window.conchiglia .scheda {{
+            background-color: {layer};
         }}
         headerbar.conchiglia {{
-            background: {bg};
+            background: {back};
             border: none;
             box-shadow: none;
             min-height: 38px;
@@ -4245,10 +4318,11 @@ class App(Gtk.Application):
         }}
 
         .affiancati {{
-            background-color: alpha({fg}, 0.12);
+            background-color: {gaps};
         }}
         .riquadro {{
-            background-color: {bg};
+            background-color: {layer};
+            box-shadow: {frame};
         }}
         .riquadro .testata {{
             color: alpha({fg}, 0.55);
@@ -4271,10 +4345,10 @@ class App(Gtk.Application):
         }}
 
         notebook.schede, notebook.schede > stack {{
-            background: {bg};
+            background: {layer};
         }}
         notebook.schede > header {{
-            background: {bg};
+            background: {layer};
             border: none;
             box-shadow: none;
             padding: 0 8px 4px 8px;
@@ -4308,11 +4382,11 @@ class App(Gtk.Application):
         }}
 
         .pannello {{
-            background-color: {panel};
+            background-color: {side};
             border-left: 1px solid alpha({fg}, 0.08);
         }}
         .editore, .editore textview, .editore textview text {{
-            background-color: {bg};
+            background-color: {layer};
             color: {fg};
             caret-color: {cursor};
         }}
@@ -4333,7 +4407,7 @@ class App(Gtk.Application):
             min-height: 4px;
         }}
         .albero {{
-            background-color: {panel};
+            background-color: {side};
             border-right: 1px solid alpha({fg}, 0.08);
         }}
         .albero .titolo {{
