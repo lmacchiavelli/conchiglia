@@ -584,7 +584,9 @@ def find_shell():
 #   enter  scheda  noto  riga       Invio con l'AI accesa: che cosa c'è sul prompt
 #   edit   scheda  cartella  file…  il comando «edit»
 
-HOSTED_SHELLS = (("conchiglia", "Conchiglia"), ("bash", "Bash"))
+HOSTED_SHELLS = (("conchiglia", "Conchiglia"), ("bash", "Bash"), ("zsh", "Zsh"))
+# Quelle che dicono il comando esatto; bash lo prende dalla cronologia, che può sbagliare.
+EXACT_SHELLS = frozenset(["zsh"])
 
 BASH_HOOKS = r"""# Conchiglia: what lets its window follow a bash it hosts.
 # Written again each time the window starts; changes made here are lost.
@@ -654,6 +656,78 @@ done
 unset __conchiglia_map
 """
 
+# Per zsh i file sono due, in una cartella che fa da ZDOTDIR: il primo carica il
+# .zshenv dell'utente, il secondo il suo .zshrc e poi aggiunge gli agganci.
+ZSH_ENV = r"""# Conchiglia: read in place of your own .zshenv, which is loaded right here.
+__conchiglia_hooks=$ZDOTDIR
+if (( ${+CONCHIGLIA_ZDOTDIR} )); then ZDOTDIR=$CONCHIGLIA_ZDOTDIR; else unset ZDOTDIR; fi
+unset CONCHIGLIA_ZDOTDIR
+[[ -r ${ZDOTDIR:-$HOME}/.zshenv ]] && source "${ZDOTDIR:-$HOME}/.zshenv"
+if [[ -o interactive && -r $__conchiglia_hooks/.zshrc ]]; then
+    # Come back here for .zshrc; it puts ZDOTDIR back before loading yours.
+    (( ${+ZDOTDIR} )) && __conchiglia_zdotdir=$ZDOTDIR
+    ZDOTDIR=$__conchiglia_hooks
+else
+    unset __conchiglia_hooks
+fi
+"""
+
+ZSH_RC = r"""# Conchiglia: what lets its window follow a zsh it hosts.
+# Written again each time the window starts; changes made here are lost.
+if (( ${+__conchiglia_zdotdir} )); then ZDOTDIR=$__conchiglia_zdotdir; else unset ZDOTDIR; fi
+unset __conchiglia_zdotdir __conchiglia_hooks
+[[ -r ${ZDOTDIR:-$HOME}/.zshrc ]] && source "${ZDOTDIR:-$HOME}/.zshrc"
+
+__conchiglia_send() {
+    [[ -p $CONCHIGLIA_FIFO ]] || return 0
+    { print -rn -- "${(pj:\x1f:)@}"$'\x1e' 1<>"$CONCHIGLIA_FIFO" } 2>/dev/null
+    return 0
+}
+
+__conchiglia_precmd() {
+    __conchiglia_send end "$CONCHIGLIA_SCHEDA" "$?"
+}
+
+# A line typed with a leading space to keep it out of history stays out of the panel too.
+__conchiglia_preexec() {
+    local line=${1:-$3}
+    [[ -o histignorespace && $line == ' '* ]] && line=
+    __conchiglia_send start "$CONCHIGLIA_SCHEDA" "${line[1,900]}"
+}
+
+__conchiglia_enter() {
+    local line=$BUFFER known=0
+    local -a words
+    words=(${=line})
+    if (( $#line > 900 )); then
+        known=2
+    elif (( $#words )) && { whence -- "$words[1]" >/dev/null 2>&1 || [[ -d ${words[1]/#\~/$HOME} ]] }; then
+        known=1
+    fi
+    __conchiglia_send enter "$CONCHIGLIA_SCHEDA" "$known" "${line[1,900]}"
+}
+
+if (( ! ${+functions[edit]} && ! ${+aliases[edit]} )); then
+    edit() {
+        if (( $# == 0 )); then
+            print -u2 "edit: which file?"
+            return 2
+        fi
+        __conchiglia_send edit "$CONCHIGLIA_SCHEDA" "$PWD" "$@"
+    }
+    modifica() { edit "$@" }
+fi
+
+typeset -ga precmd_functions preexec_functions
+precmd_functions=(__conchiglia_precmd $precmd_functions)
+preexec_functions+=(__conchiglia_preexec)
+zle -N __conchiglia_enter
+for __conchiglia_map in emacs viins vicmd; do
+    bindkey -M $__conchiglia_map '\e[990~' __conchiglia_enter
+done
+unset __conchiglia_map
+"""
+
 # Parole che si trovano in una frase e quasi mai tra gli argomenti di un comando
 # (le stesse che usa la shell di Conchiglia).
 SENTENCE_WORDS = frozenset(
@@ -689,6 +763,17 @@ def looks_like_command(text, known):
         if any(ch in word for ch in "/|<>;&=*\"`"):
             return True
     return not any(word.lower().strip(",.?!:") in SENTENCE_WORDS for word in rest)
+
+
+def discard(path):
+    """Toglie un file, o una cartella con quello che contiene; se non c'è, pazienza."""
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            os.unlink(path)
+    except (OSError, TypeError):
+        pass
 
 
 def hosted_shells():
@@ -2293,10 +2378,10 @@ class Tab(Gtk.Overlay):
         app = self.owner.get_application()
         env = [f"CONCHIGLIA_SCHEDA={self.tab_id}"]
         kind = app.shell_kind()
-        argv = app.hosted_command(kind)
+        argv, extra = app.hosted_command(kind)
         if argv:                # una shell ospitata: parla attraverso la fifo
             self.shell = kind
-            env += [f"CONCHIGLIA_FIFO={app.fifo_path}", "CONCHIGLIA_EVENTI="]
+            env += [f"CONCHIGLIA_FIFO={app.fifo_path}", "CONCHIGLIA_EVENTI=", *extra]
         else:
             argv = find_shell()
             if not argv:
@@ -2363,7 +2448,7 @@ class Tab(Gtk.Overlay):
         text = result[0] if isinstance(result, tuple) else result
         return (text or "").rstrip("\n")
 
-    def find_command(self, command, lowest=None):
+    def find_command(self, command, lowest=None, anywhere=False):
         """Dove si legge sullo schermo il comando appena dato: (prima riga, ultima riga, celle), o None.
 
         Serve con le shell ospitate: non si sa quanto è lungo il loro prompt, e
@@ -2374,15 +2459,22 @@ class Tab(Gtk.Overlay):
             return None
         newest = self.command_row()
         # Di solito è la riga sopra il cursore; se si guarda in ritardo (lowest)
-        # il comando può avere già scritto, e lo si cerca anche più su.
-        oldest = newest if lowest is None else max(lowest, newest - 40)
-        for last in range(newest, max(-1, oldest - 1), -1):
+        # il comando può avere già scritto, e lo si cerca a partire da più su.
+        oldest = newest if lowest is None else max(0, lowest, newest - 40)
+        for last in range(oldest, newest + 1):
             text = ""
             for first in range(last, max(-1, last - 12), -1):
                 text = self.row_text(first) + text
                 shown = text.rstrip()
-                if shown == needle or shown.endswith(" " + needle):    # dopo il prompt, in fondo alla riga
-                    cells = cell_width(shown) if first == last else self.term.get_column_count()
+                if anywhere:            # un prompt può scrivere anche a destra del comando
+                    at = shown.rfind(needle)
+                elif shown == needle or shown.endswith(" " + needle):    # dopo il prompt, in fondo
+                    at = len(shown) - len(needle)
+                else:
+                    at = -1
+                if at >= 0:
+                    cells = cell_width(shown[:at + len(needle)]) if first == last \
+                        else self.term.get_column_count()
                     return first, last, cells
         return None
 
@@ -3171,7 +3263,7 @@ class Window(Gtk.ApplicationWindow):
             return
         if kind == "start" and not tab.running:
             command = fields[0] if fields else ""
-            tab.spot = tab.find_command(command)
+            tab.spot = tab.find_command(command, anywhere=tab.shell in EXACT_SHELLS)
             if tab.spot is None and command.strip() and "\n" not in command.strip():
                 # Sullo schermo non c'è (ancora?): un attimo, poi si decide.
                 row = tab.command_row()
@@ -3187,9 +3279,12 @@ class Window(Gtk.ApplicationWindow):
             return False
         for index, (kind, fields, when) in enumerate(held):
             if index == 0:
-                tab.spot = tab.find_command(fields[0], lowest=row)
-                if tab.spot is None:    # la cronologia parlava di un altro comando
-                    fields, tab.spot = [""], (row, row, tab.term.get_column_count())
+                exact = tab.shell in EXACT_SHELLS
+                tab.spot = tab.find_command(fields[0], lowest=row, anywhere=exact)
+                if tab.spot is None:
+                    tab.spot = (row, row, tab.term.get_column_count())
+                    if not exact:       # la cronologia parlava di un altro comando
+                        fields = [""]
             self.hosted_event(tab, kind, fields, when)
         return False
 
@@ -4461,10 +4556,7 @@ class App(Gtk.Application):
         if self.fifo is not None:
             os.close(self.fifo)
         for path in [self.fifo_path, *self.hooks.values()]:
-            try:
-                os.unlink(path)
-            except (OSError, TypeError):
-                pass
+            discard(path)
         Gtk.Application.do_shutdown(self)
 
     def new_window(self):
@@ -4541,9 +4633,9 @@ class App(Gtk.Application):
         try:
             os.makedirs(folder, mode=0o700, exist_ok=True)
             for name in os.listdir(folder):   # avanzi di finestre chiuse male
-                match = re.fullmatch(r"(?:eventi|controllo|agganci)-(\d+)\.(?:sock|fifo|bash)", name)
+                match = re.fullmatch(r"(?:eventi|controllo|agganci)-(\d+)\.(?:sock|fifo|bash|zsh)", name)
                 if match and not os.path.exists(f"/proc/{match.group(1)}"):
-                    os.unlink(os.path.join(folder, name))
+                    discard(os.path.join(folder, name))
             path = os.path.join(folder, f"eventi-{os.getpid()}.sock")
             if os.path.exists(path):
                 os.unlink(path)
@@ -4625,21 +4717,34 @@ class App(Gtk.Application):
             save_state(self.state)
 
     def hosted_command(self, kind):
-        """Il comando che avvia una shell ospitata con i suoi agganci; None se non si può."""
-        program = shutil.which(kind) if kind == "bash" else None
+        """Come si avvia una shell ospitata con i suoi agganci: (comando, variabili); (None, []) se non si può."""
+        program = shutil.which(kind) if kind in ("bash", "zsh") else None
         if not program or not self.fifo_path:
-            return None
+            return None, []
         path = self.hooks.get(kind)
         if path is None:
             path = os.path.join(os.path.dirname(self.fifo_path), f"agganci-{os.getpid()}.{kind}")
+            files = {path: BASH_HOOKS} if kind == "bash" else {
+                os.path.join(path, ".zshenv"): ZSH_ENV, os.path.join(path, ".zshrc"): ZSH_RC}
             try:
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(BASH_HOOKS)
-                os.chmod(path, 0o600)
+                if kind == "zsh":
+                    os.makedirs(path, mode=0o700, exist_ok=True)
+                for name, text in files.items():
+                    with open(name, "w", encoding="utf-8") as f:
+                        f.write(text)
+                    os.chmod(name, 0o600)
             except OSError:
-                return None
+                discard(path)
+                return None, []
             self.hooks[kind] = path
-        return [program, "--rcfile", path]
+        if kind == "bash":
+            return [program, "--rcfile", path], []
+        # zsh legge i suoi file da ZDOTDIR: gli si dà la cartella degli agganci,
+        # che rimettono a posto quella dell'utente prima di caricare i suoi.
+        extra = [f"ZDOTDIR={path}"]
+        if "ZDOTDIR" in os.environ:
+            extra.append(f"CONCHIGLIA_ZDOTDIR={os.environ['ZDOTDIR']}")
+        return [program], extra
 
     # ---- preferiti ---------------------------------------------------------------
 

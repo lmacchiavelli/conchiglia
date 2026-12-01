@@ -44,7 +44,7 @@ Conchiglia is three Python files with no third-party Python packages:
 - **Translucent or frosted window**: in the settings the window background can be solid, translucent or frosted glass, with a slider for how much shows through (up to 60%).
   - *Translucent* is real transparency: you see what is behind the window. Only the background changes — it is drawn once, through the window's alpha channel — so text stays solid and readable.
   - *Frosted glass* shows a heavily blurred copy of your desktop wallpaper, tinted with the theme colour and a fine grain. Nothing behind the window shows through, so it stays calm to read on.
-- **Your own shell, if you prefer**: in the settings, *Shell in new tabs* lets the window host **bash** instead of Conchiglia's shell. Your prompt, aliases, history and `~/.bashrc` stay exactly as they are, and the window keeps working around it: AI on the prompt, folder tree, editor (`edit file`), the command panel, the animations and the MCP server. See [Using bash in the window](#using-bash-in-the-window).
+- **Your own shell, if you prefer**: in the settings, *Shell in new tabs* lets the window host **bash** or **zsh** instead of Conchiglia's shell. Your prompt, aliases, history and start-up files stay exactly as they are, and the window keeps working around it: AI on the prompt, folder tree, editor (`edit file`), the command panel, the animations and the MCP server. See [Using bash or zsh in the window](#using-bash-or-zsh-in-the-window).
 - **Settings** in one place (the gear, or Ctrl+,): colours, window background, animations, side panels, hidden files, shell, editor, AI.
 - **Command panel** on the right, with three pages:
   - *Recent* — commands appear live as you run them, with a spinner, then ✔ or ✘, the exit status and the duration.
@@ -206,34 +206,40 @@ In the editor: Ctrl+S save, Ctrl+F find (Enter next, Shift+Enter previous), Ctrl
 
 `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are respected.
 
-## Using bash in the window
+## Using bash or zsh in the window
 
-Choose *Bash* under *Shell in new tabs* in the settings. Tabs you open from then on run your bash; tabs that are already open keep their shell, so you can have both side by side.
+Choose *Bash* or *Zsh* under *Shell in new tabs* in the settings (each is listed only if it is installed). Tabs you open from then on run that shell; tabs that are already open keep theirs, so you can have several kinds side by side.
 
-The window starts bash with a small file of hooks (`bash --rcfile …`). The file loads your `~/.bashrc` first and then adds four things, all with names starting with `__conchiglia_`:
+The window starts the shell with a small set of hooks. They load your own start-up files first and then add four things, all with names starting with `__conchiglia_`:
 
-- a function in `PROMPT_COMMAND` and one in `PS0`, which tell the window when a command starts and ends and with which exit status;
+- two functions that tell the window when a command starts and ends and with which exit status (`PROMPT_COMMAND` and `PS0` in bash, `precmd` and `preexec` in zsh);
 - a key binding for a private key the window sends in place of Enter when the AI is on;
 - the commands `edit` and `modifica`, which open files in the editor chosen in the settings (skipped if you already have a function or alias called `edit`).
+
+How they get loaded:
+
+- **bash** is started with `bash --rcfile <hooks>`; the hooks begin by loading your `~/.bashrc`.
+- **zsh** is started with `ZDOTDIR` pointing at the hooks. They load your `.zshenv` and `.zshrc` from where you keep them (your own `ZDOTDIR`, or your home directory) and put `ZDOTDIR` back as it was, so anything you start from that shell sees your usual setup.
 
 Nothing is written to your home directory: the hooks live in the runtime directory (`$XDG_RUNTIME_DIR/conchiglia/`) and are removed when the window closes.
 
 Good to know:
 
-- The window learns the text of a command from bash's history. A command that history does not record (for example one typed with a leading space when `HISTCONTROL=ignorespace`) still runs normally, but is not listed under *Recent*.
-- Only bash for now. zsh and fish are not supported yet.
+- In bash the window learns the text of a command from the history. A command that history does not record (for example one typed with a leading space when `HISTCONTROL=ignorespace`) still runs normally, but is not listed under *Recent*. zsh reports the command itself, and a line typed with a leading space while `HIST_IGNORE_SPACE` is set is kept out of *Recent* on purpose.
+- Tested with bash 5.2 and zsh 5.9 with small configurations. Heavily customised set-ups (frameworks, elaborate prompts) have not been tried yet: if something misbehaves, please open an issue.
+- fish is not supported yet.
 
 ## How the window and the shell talk
 
 The window starts each shell with two extra environment variables: the path of a private Unix socket and the number of the tab. When a command starts and ends, the shell sends one small JSON message to that socket (the command line, then its exit status and duration). That is how the panel and the tab spinners stay live. With the AI on, Enter reaches the shell as a private key: the shell runs the line if it is a command, or hands it to the window to be translated. In an ordinary terminal those variables are absent and the shell sends nothing.
 
-A hosted bash cannot write to a Unix socket, so it gets the path of a private named pipe instead (`CONCHIGLIA_FIFO`) and writes short records there: `start`, `end`, `enter` (what is on the prompt, when Enter is pressed with the AI on) and `edit`. The window turns them into the same messages its own shell sends, and decides itself whether a line is a command or a sentence.
+A hosted bash or zsh cannot write to a Unix socket, so it gets the path of a private named pipe instead (`CONCHIGLIA_FIFO`) and writes short records there: `start`, `end`, `enter` (what is on the prompt, when Enter is pressed with the AI on) and `edit`. The window turns them into the same messages its own shell sends, and decides itself whether a line is a command or a sentence.
 
 ## Limitations
 
 - No `if`, `for`, `while`, functions or `( )` subshells yet: it is an interactive shell, not a scripting language. Run scripts with `bash script.sh`.
 - Not a login shell; your default shell stays what it was.
-- The window can host bash, but not yet zsh or fish. In a bash tab the *Shell* page of the command panel still lists the commands of Conchiglia's own shell.
+- The window can host bash and zsh, but not yet fish. In such a tab the *Shell* page of the command panel still lists the commands of Conchiglia's own shell.
 - Linux only so far. The window needs GTK 3 and VTE.
 - A window cannot blur what is behind it: only the desktop can, and GNOME gives applications no way to ask for it. So *Translucent* shows what is behind unblurred, and *Frosted glass* is an imitation made from the wallpaper: it does not show other windows, and it does not follow the window as you move it. The fade-in of new output is switched off in both modes.
 - The built-in editor is plain: no syntax colours, no line numbers in the margin (the status line shows line and column), UTF-8 files up to 5 MB.
