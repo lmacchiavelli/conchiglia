@@ -255,6 +255,40 @@ IT = {
         "Doppio clic: entra in una cartella · apre un file",
     "Text Editor":
         "Editor di testo",
+    "Conchiglia's own editor":
+        "L'editor di Conchiglia",
+    "Close the file (Ctrl+W)":
+        "Chiudi il file (Ctrl+W)",
+    "Find in the file…  (Enter: next, Shift+Enter: previous)":
+        "Cerca nel file…  (Invio: successivo, Maiusc+Invio: precedente)",
+    "Ctrl+S save · Ctrl+F find · Ctrl+Z undo · Ctrl+W close · Esc terminal":
+        "Ctrl+S salva · Ctrl+F cerca · Ctrl+Z annulla · Ctrl+W chiudi · Esc terminale",
+    "Read only: you cannot save this file.":
+        "Sola lettura: questo file non si può salvare.",
+    "New file: it is created when you save.":
+        "File nuovo: viene creato quando salvi.",
+    "{} was changed by another program":
+        "{} è stato cambiato da un altro programma",
+    "Saving will replace those changes with yours.":
+        "Salvando, quelle modifiche vengono sostituite dalle tue.",
+    "Save anyway":
+        "Salva comunque",
+    "Cannot save: {}":
+        "Non riesco a salvare: {}",
+    "Saved.":
+        "Salvato.",
+    "{} found":
+        "{} trovati",
+    "Not found":
+        "Non trovato",
+    "Ln {}, Col {}":
+        "Riga {}, Col {}",
+    "Save the changes to {}?":
+        "Salvare le modifiche a {}?",
+    "If you do not save, the changes are lost.":
+        "Se non salvi, le modifiche vanno perse.",
+    "Do not save":
+        "Non salvare",
     "Files":
         "File",
     "Open text files with":
@@ -1282,6 +1316,424 @@ class FileTree(Gtk.Box):
 
 
 # --------------------------------------------------------------------------
+# L'editor di testo, sopra il terminale
+# --------------------------------------------------------------------------
+
+EDITOR_LIMIT = 5 * 1024 * 1024     # oltre questa misura il file si apre con un altro programma
+EDITOR_HEIGHT = 380                # di quanto la finestra si alza per fargli posto
+
+
+class Document(Gtk.ScrolledWindow):
+    """Un file aperto nell'editor."""
+
+    def __init__(self, area, path, text, writable):
+        super().__init__()
+        self.area = area
+        self.path = path
+        self.writable = writable
+        self.mtime = self.disk_time()
+        self.undo, self.redo = [], []
+        self.replaying = False
+        self.last_edit = 0
+        self.use_tabs = os.path.basename(path).lower() in ("makefile", "gnumakefile") \
+            or bool(re.search(r"(?m)^\t", text))
+
+        self.buffer = Gtk.TextBuffer()
+        self.found = self.buffer.create_tag("trovato", background_rgba=area.found_color)
+        self.view = Gtk.TextView(buffer=self.buffer)
+        self.view.set_monospace(True)
+        self.view.override_font(terminal_font())
+        self.view.set_left_margin(14)
+        self.view.set_right_margin(14)
+        self.view.set_top_margin(8)
+        self.view.set_bottom_margin(8)
+        self.view.set_editable(writable)
+        self.view.connect("key-press-event", self.on_key)
+        self.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        self.add(self.view)
+
+        self.replaying = True
+        self.buffer.set_text(text)
+        self.replaying = False
+        self.buffer.set_modified(False)
+        self.buffer.place_cursor(self.buffer.get_start_iter())
+        self.buffer.connect("insert-text", self.on_insert)
+        self.buffer.connect("delete-range", self.on_delete)
+        self.buffer.connect("modified-changed", lambda *_: self.update_label())
+        self.buffer.connect("notify::cursor-position", lambda *_: area.update_status())
+
+        # L'etichetta della linguetta: nome (con un pallino se ci sono modifiche) e chiusura.
+        self.header = Gtk.Box(spacing=6)
+        self.label = Gtk.Label()
+        self.header.pack_start(self.label, True, True, 0)
+        close = icon_button("window-close-symbolic", tr("Close the file (Ctrl+W)"))
+        close.connect("clicked", lambda *_: area.close(self))
+        self.header.pack_start(close, False, False, 0)
+        self.header.set_tooltip_text(path)
+        self.header.show_all()
+        self.update_label()
+        self.show_all()
+
+    def disk_time(self):
+        try:
+            return os.stat(self.path).st_mtime_ns
+        except OSError:
+            return None
+
+    def modified(self):
+        return self.buffer.get_modified()
+
+    def update_label(self):
+        name = os.path.basename(self.path)
+        self.label.set_text(("● " if self.modified() else "") + name)
+
+    def text(self):
+        return self.buffer.get_text(self.buffer.get_start_iter(), self.buffer.get_end_iter(), True)
+
+    # ---- annulla e ripeti ---------------------------------------------------------
+    # GTK 3 non lo fa da solo: si tiene l'elenco di quello che è stato scritto e tolto.
+
+    def on_insert(self, _buffer, where, text, _length):
+        if not self.replaying:
+            self.record("i", where.get_offset(), text)
+
+    def on_delete(self, buffer, start, end):
+        if not self.replaying:
+            self.record("d", start.get_offset(), buffer.get_text(start, end, True))
+
+    def record(self, kind, offset, text):
+        self.redo.clear()
+        now = GLib.get_monotonic_time()
+        last = self.undo[-1] if self.undo else None
+        # Le lettere scritte di fila si annullano insieme, una parola alla volta.
+        if (last and kind == "i" and last[0] == "i" and len(text) == 1 and not text.isspace()
+                and last[1] + len(last[2]) == offset and not last[2][-1].isspace()
+                and now - self.last_edit < 2_000_000):
+            last[2] += text
+        else:
+            self.undo.append([kind, offset, text])
+            del self.undo[:-3000]
+        self.last_edit = now
+
+    def step(self, back):
+        source, target = (self.undo, self.redo) if back else (self.redo, self.undo)
+        if not source:
+            return
+        action = source.pop()
+        kind, offset, text = action
+        self.replaying = True
+        start = self.buffer.get_iter_at_offset(offset)
+        if (kind == "i") == back:        # annullare una scrittura, o ripetere una cancellazione
+            self.buffer.delete(start, self.buffer.get_iter_at_offset(offset + len(text)))
+            self.buffer.place_cursor(self.buffer.get_iter_at_offset(offset))
+        else:
+            self.buffer.insert(start, text)
+            self.buffer.place_cursor(self.buffer.get_iter_at_offset(offset + len(text)))
+        self.replaying = False
+        target.append(action)
+        self.view.scroll_mark_onscreen(self.buffer.get_insert())
+
+    # ---- tasti ----------------------------------------------------------------------
+
+    def on_key(self, view, event):
+        ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
+        alt = bool(event.state & Gdk.ModifierType.MOD1_MASK)
+        key = Gdk.keyval_name(Gdk.keyval_to_lower(event.keyval)) or ""
+        area = self.area
+        if key in ("F4", "F6", "F7", "F8", "F9", "F11") or (ctrl and key == "comma"):
+            return area.owner.on_key(None, event)        # i tasti della finestra valgono anche qui
+        if key == "Escape":
+            area.owner.focus_terminal()
+            return True
+        if ctrl and not alt:
+            if key == "s":
+                area.save(self)
+            elif key == "w":
+                area.close(self)
+            elif key == "f":
+                area.start_search()
+            elif key == "z":
+                self.step(back=not shift)
+            elif key == "y":
+                self.step(back=False)
+            else:
+                return False
+            return True
+        if alt or not self.writable:
+            return False
+        if key in ("Return", "KP_Enter"):
+            # A capo con lo stesso rientro della riga in cui si è.
+            cursor = self.buffer.get_iter_at_mark(self.buffer.get_insert())
+            line = self.buffer.get_iter_at_line(cursor.get_line())
+            indent = re.match(r"[ \t]*", self.buffer.get_text(line, cursor, True)).group()
+            self.buffer.begin_user_action()
+            self.buffer.delete_selection(True, True)
+            self.buffer.insert_at_cursor("\n" + indent)
+            self.buffer.end_user_action()
+            view.scroll_mark_onscreen(self.buffer.get_insert())
+            return True
+        if key == "Tab" and not shift and not self.use_tabs:
+            self.buffer.begin_user_action()
+            self.buffer.delete_selection(True, True)
+            cursor = self.buffer.get_iter_at_mark(self.buffer.get_insert())
+            self.buffer.insert_at_cursor(" " * (4 - cursor.get_line_offset() % 4))
+            self.buffer.end_user_action()
+            return True
+        return False
+
+
+class EditorArea(Gtk.Box):
+    """I file aperti, uno per linguetta, con la riga per cercare e quella di stato."""
+
+    def __init__(self, window):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.owner = window
+        self.get_style_context().add_class("editore")
+        self.set_size_request(-1, 150)
+        self.status_timer = 0
+
+        self.notebook = Gtk.Notebook()
+        self.notebook.set_show_border(False)
+        self.notebook.set_scrollable(True)
+        self.notebook.get_style_context().add_class("schede")
+        self.notebook.connect("switch-page", lambda *_: GLib.idle_add(
+            lambda: (self.update_status(), self.search_changed()) and False))
+        self.pack_start(self.notebook, True, True, 0)
+
+        self.search = Gtk.SearchEntry()
+        self.search.set_placeholder_text(tr("Find in the file…  (Enter: next, Shift+Enter: previous)"))
+        self.search.connect("search-changed", lambda *_: self.search_changed(jump=True))
+        self.search.connect("key-press-event", self.on_search_key)
+        self.search_revealer = Gtk.Revealer()
+        self.search_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
+        self.search_revealer.set_transition_duration(300)
+        self.search.set_margin_start(10)
+        self.search.set_margin_end(10)
+        self.search.set_margin_top(4)
+        self.search.set_margin_bottom(4)
+        self.search_revealer.add(self.search)
+        self.pack_start(self.search_revealer, False, False, 0)
+
+        bar = Gtk.Box(spacing=12)
+        bar.get_style_context().add_class("stato")
+        self.status = Gtk.Label(xalign=0)
+        self.status.set_ellipsize(Pango.EllipsizeMode.START)
+        bar.pack_start(self.status, True, True, 0)
+        self.hint = Gtk.Label(label=tr("Ctrl+S save · Ctrl+F find · Ctrl+Z undo · Ctrl+W close · Esc terminal"))
+        self.hint.set_ellipsize(Pango.EllipsizeMode.END)
+        bar.pack_start(self.hint, False, True, 0)
+        self.position = Gtk.Label()
+        bar.pack_start(self.position, False, False, 0)
+        self.pack_start(bar, False, False, 0)
+        self.apply_theme(current_theme())
+        self.connect("destroy", self.on_destroyed)
+
+    def on_destroyed(self, *_):
+        if self.status_timer:
+            GLib.source_remove(self.status_timer)
+            self.status_timer = 0
+
+    # ---- quali file -----------------------------------------------------------------
+
+    def documents(self):
+        return [self.notebook.get_nth_page(i) for i in range(self.notebook.get_n_pages())]
+
+    def current(self):
+        index = self.notebook.get_current_page()
+        return self.notebook.get_nth_page(index) if index >= 0 else None
+
+    def unsaved(self):
+        return [doc for doc in self.documents() if doc.modified()]
+
+    def open_file(self, path):
+        """Apre il file (o lo crea al primo salvataggio). Falso se non è un file per questo editor."""
+        path = os.path.abspath(path)
+        for doc in self.documents():
+            if doc.path == path:
+                self.show_document(doc)
+                return True
+        text, writable = "", True
+        if os.path.exists(path):
+            try:
+                if os.path.getsize(path) > EDITOR_LIMIT:
+                    return False
+                with open(path, encoding="utf-8", newline="") as f:
+                    text = f.read()
+            except (OSError, UnicodeDecodeError):
+                return False
+            writable = os.access(path, os.W_OK)
+        doc = Document(self, path, text, writable)
+        self.notebook.append_page(doc, doc.header)
+        self.notebook.set_tab_reorderable(doc, True)
+        self.show_document(doc)
+        if not writable:
+            self.say(tr("Read only: you cannot save this file."))
+        elif not os.path.exists(path):
+            self.say(tr("New file: it is created when you save."))
+        return True
+
+    def show_document(self, doc):
+        self.owner.show_editor(True)
+        self.notebook.set_current_page(self.notebook.page_num(doc))
+        self.update_status()
+        GLib.idle_add(lambda: doc.view.grab_focus() and False)
+
+    def focus(self):
+        doc = self.current()
+        if doc is not None:
+            doc.view.grab_focus()
+        return doc is not None
+
+    # ---- salvare e chiudere -----------------------------------------------------------
+
+    def save(self, doc):
+        if not doc.writable:
+            self.say(tr("Read only: you cannot save this file."), error=True)
+            return False
+        on_disk = doc.disk_time()
+        if doc.mtime is not None and on_disk is not None and on_disk != doc.mtime \
+                and not self.owner.confirm(
+                    tr("{} was changed by another program").format(os.path.basename(doc.path)),
+                    tr("Saving will replace those changes with yours."), tr("Save anyway")):
+            return False
+        try:
+            os.makedirs(os.path.dirname(doc.path), exist_ok=True)
+            with open(doc.path, "w", encoding="utf-8", newline="") as f:
+                f.write(doc.text())
+        except OSError as error:
+            self.say(tr("Cannot save: {}").format(error.strerror or error), error=True)
+            return False
+        doc.mtime = doc.disk_time()
+        doc.buffer.set_modified(False)
+        self.say(tr("Saved."))
+        self.owner.sync_tree(refresh=True)
+        return True
+
+    def close(self, doc):
+        """Chiude il file, chiedendo prima se ci sono modifiche. Falso se si è rinunciato."""
+        if doc.modified():
+            self.show_document(doc)
+            answer = self.owner.ask_save([doc])
+            if answer == "cancel" or (answer == "save" and not self.save(doc)):
+                return False
+        self.notebook.remove_page(self.notebook.page_num(doc))
+        doc.destroy()
+        if not self.documents():
+            self.owner.show_editor(False)
+        return True
+
+    # ---- cercare ----------------------------------------------------------------------
+
+    def start_search(self):
+        doc = self.current()
+        if doc is None:
+            return
+        bounds = doc.buffer.get_selection_bounds()
+        if bounds and bounds[0].get_line() == bounds[1].get_line():
+            self.search.set_text(doc.buffer.get_text(bounds[0], bounds[1], True))
+        self.search_revealer.set_reveal_child(True)
+        self.search.grab_focus()
+        self.search_changed()
+
+    def stop_search(self):
+        self.search_revealer.set_reveal_child(False)
+        doc = self.current()
+        if doc is not None:
+            doc.buffer.remove_tag(doc.found, doc.buffer.get_start_iter(), doc.buffer.get_end_iter())
+            doc.view.grab_focus()
+
+    def search_changed(self, jump=False):
+        doc = self.current()
+        if doc is None:
+            return
+        buffer = doc.buffer
+        buffer.remove_tag(doc.found, buffer.get_start_iter(), buffer.get_end_iter())
+        needle = self.search.get_text()
+        if not needle or not self.search_revealer.get_reveal_child():
+            return
+        where, count = buffer.get_start_iter(), 0
+        while count < 2000:
+            match = where.forward_search(needle, Gtk.TextSearchFlags.CASE_INSENSITIVE, None)
+            if match is None:
+                break
+            buffer.apply_tag(doc.found, match[0], match[1])
+            where, count = match[1], count + 1
+        self.say(tr("{} found").format(count) if count else tr("Not found"), error=not count)
+        if jump and count:
+            self.find_next(forward=True, from_start_of_selection=True)
+
+    def find_next(self, forward=True, from_start_of_selection=False):
+        doc = self.current()
+        needle = self.search.get_text()
+        if doc is None or not needle:
+            return
+        buffer = doc.buffer
+        bounds = buffer.get_selection_bounds()
+        cursor = buffer.get_iter_at_mark(buffer.get_insert())
+        flags = Gtk.TextSearchFlags.CASE_INSENSITIVE
+        if forward:
+            start = bounds[0] if bounds and from_start_of_selection else (bounds[1] if bounds else cursor)
+            match = start.forward_search(needle, flags, None) \
+                or buffer.get_start_iter().forward_search(needle, flags, None)
+        else:
+            start = bounds[0] if bounds else cursor
+            match = start.backward_search(needle, flags, None) \
+                or buffer.get_end_iter().backward_search(needle, flags, None)
+        if match:
+            buffer.select_range(match[0], match[1])
+            doc.view.scroll_to_mark(buffer.get_insert(), 0.15, False, 0, 0)
+
+    def on_search_key(self, _entry, event):
+        key = Gdk.keyval_name(event.keyval) or ""
+        if key == "Escape":
+            self.stop_search()
+            return True
+        if key in ("Return", "KP_Enter"):
+            self.find_next(forward=not event.state & Gdk.ModifierType.SHIFT_MASK)
+            return True
+        return False
+
+    # ---- riga di stato ------------------------------------------------------------------
+
+    def update_status(self):
+        doc = self.current()
+        if doc is None:
+            return
+        if not self.status_timer:
+            self.status.set_text(prompt_path(doc.path))
+            self.status.get_style_context().remove_class("errore")
+        cursor = doc.buffer.get_iter_at_mark(doc.buffer.get_insert())
+        self.position.set_text(tr("Ln {}, Col {}").format(
+            cursor.get_line() + 1, cursor.get_line_offset() + 1))
+
+    def say(self, text, error=False):
+        """Un messaggio breve nella riga di stato, al posto del nome del file."""
+        if self.status_timer:
+            GLib.source_remove(self.status_timer)
+        self.status.set_text(text)
+        context = self.status.get_style_context()
+        if error:
+            context.add_class("errore")
+        else:
+            context.remove_class("errore")
+        self.status_timer = GLib.timeout_add(4000, self.say_done)
+
+    def say_done(self):
+        self.status_timer = 0
+        self.update_status()
+        return False
+
+    def apply_theme(self, name):
+        theme = THEMES.get(name, THEMES[DEFAULT_THEME])
+        color = rgba(theme["accent"])
+        color.alpha = 0.32
+        for doc in self.documents():
+            doc.found.set_property("background-rgba", color)
+        self.found_color = color
+
+
+# --------------------------------------------------------------------------
 # Il pannello laterale dei comandi
 # --------------------------------------------------------------------------
 
@@ -1896,13 +2348,14 @@ class Window(Gtk.ApplicationWindow):
         self.get_style_context().add_class("conchiglia")
         self.panel_widened = 0     # di quanti punti il pannello ha allargato la finestra
         self.tree_widened = 0      # e di quanti l'albero delle cartelle
+        self.editor_grown = 0      # di quanti punti l'editor ha alzato la finestra
         # La vista affiancata: tutte le schede insieme, una accanto all'altra.
         self.side_by_side = False
         self.tiled = []            # le schede affiancate, nell'ordine in cui si vedono
         self.active = None         # quella che ha la tastiera
         self.moving = False        # vero mentre le schede passano da una vista all'altra
         self.tile_unit = (0, 0)    # quanto era grande il terminale prima di affiancare
-        self.tile_base = None      # (larghezza, altezza, pannelli) della finestra prima di affiancare
+        self.tile_base = None      # (larghezza, altezza, pannelli, editor) prima di affiancare
 
         self.bar = Gtk.HeaderBar(show_close_button=True, title=TITLE)
         self.bar.get_style_context().add_class("conchiglia")
@@ -2029,7 +2482,16 @@ class Window(Gtk.ApplicationWindow):
 
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         left.pack_start(self.ask_revealer, False, False, 0)
-        left.pack_start(self.views, True, True, 0)
+        # In mezzo: l'editor sopra (quando c'è un file aperto) e i terminali sotto.
+        self.editor = EditorArea(self)
+        self.editor.show_all()
+        self.editor.set_no_show_all(True)
+        self.editor.hide()
+        self.center = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
+        self.center.get_style_context().add_class("centro")
+        self.center.pack1(self.editor, True, False)
+        self.center.pack2(self.views, True, False)
+        left.pack_start(self.center, True, True, 0)
         self.tree = FileTree(self)
         self.tree_revealer = Gtk.Revealer()
         self.tree_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_RIGHT)
@@ -2225,8 +2687,9 @@ class Window(Gtk.ApplicationWindow):
 
     def size_without_tiles(self):
         """Quanto sarebbe grande la finestra con una scheda sola (il pannello può essere cambiato)."""
-        width, height, panel = self.tile_base
-        return width + self.panel_widened + self.tree_widened - panel, height
+        width, height, panel, editor = self.tile_base
+        return (width + self.panel_widened + self.tree_widened - panel,
+                height + self.editor_grown - editor)
 
     def fit_window_to_tiles(self):
         """Allarga la finestra perché ogni terminale resti comodo, finché c'è schermo."""
@@ -2252,8 +2715,8 @@ class Window(Gtk.ApplicationWindow):
 
     def tile_all(self):
         self.tile_unit = (self.views.get_allocated_width(), self.views.get_allocated_height())
-        self.tile_base = ((*self.get_size(), self.panel_widened + self.tree_widened)
-                          if self.free_size() else None)
+        self.tile_base = ((*self.get_size(), self.panel_widened + self.tree_widened,
+                           self.editor_grown) if self.free_size() else None)
         if self.notebook.get_n_pages() == 1:
             self.new_tab()      # con una scheda sola non c'è niente da affiancare: ne apre un'altra
         current = self.current_tab()
@@ -2358,6 +2821,11 @@ class Window(Gtk.ApplicationWindow):
             self.get_application().control.command_finished(tab, status, duration)
         elif kind == "ai":
             self.ai_request(tab, str(message.get("line", "")))
+        elif kind == "edit":            # il comando «edit» della shell
+            paths = message.get("paths")
+            for path in paths[:20] if isinstance(paths, list) else []:
+                if isinstance(path, str) and os.path.isabs(path):
+                    self.edit_file(path)
 
     # ---- l'AI sul prompt -----------------------------------------------------------
     # Con il pulsante acceso, Invio non va dritto alla shell: la finestra le manda
@@ -2625,8 +3093,13 @@ class Window(Gtk.ApplicationWindow):
 
     def edit_file(self, path, time=0):
         """Apre un file: quelli di testo con l'editor scelto nelle impostazioni, gli altri come fa il sistema."""
-        editor = str(self.get_application().state.get("editor") or "").split()
-        if not editor or os.path.isdir(path) or not is_text_file(path):
+        chosen = str(self.get_application().state.get("editor", "conchiglia") or "")
+        if os.path.isdir(path) or (os.path.exists(path) and not is_text_file(path)):
+            return open_path(self, path, time)
+        if chosen == "conchiglia":
+            return self.editor.open_file(path) or open_path(self, path, time)
+        editor = chosen.split()
+        if not editor:
             return open_path(self, path, time)
         if os.path.basename(editor[0]) in TERMINAL_EDITORS:
             # Un editor da terminale lavora in una scheda: questa se è libera, sennò una nuova.
@@ -2656,6 +3129,54 @@ class Window(Gtk.ApplicationWindow):
             GLib.timeout_add(150, lambda: self.run_when_ready(tab, command, tries - 1) and False)
         return False
 
+    # ---- l'editor sopra il terminale ----------------------------------------------------
+
+    def show_editor(self, shown):
+        if shown == self.editor.get_visible():
+            return
+        if shown:
+            self.editor.show()
+            if not self.editor_grown and self.free_size():
+                # La finestra si alza, così il terminale non si schiaccia.
+                surface = self.get_window()
+                area = surface.get_display().get_monitor_at_window(surface).get_workarea()
+                width, height = self.get_size()
+                extra = max(0, min(EDITOR_HEIGHT, area.height - 48 - height))
+                if extra:
+                    self.resize(width, height + extra)
+                    self.editor_grown = extra
+            GLib.timeout_add(120, self.balance_editor)
+        else:
+            self.editor.stop_search()
+            self.editor.hide()
+            if self.editor_grown and self.free_size():
+                width, height = self.get_size()
+                self.resize(width, max(200, height - self.editor_grown))
+            self.editor_grown = 0
+            self.focus_terminal()
+
+    def balance_editor(self):
+        """Divide lo spazio: un po' più di metà all'editor, il resto ai terminali."""
+        height = self.center.get_allocated_height()
+        if self.editor.get_visible() and height > 300:
+            self.center.set_position(int(height * 0.56))
+        return False
+
+    def ask_save(self, documents):
+        """Chiede che fare delle modifiche non salvate: "save", "discard" oppure "cancel"."""
+        names = ", ".join(os.path.basename(doc.path) for doc in documents)
+        dialog = Gtk.MessageDialog(
+            transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.NONE, text=tr("Save the changes to {}?").format(names))
+        dialog.format_secondary_text(tr("If you do not save, the changes are lost."))
+        dialog.add_button(tr("Do not save"), Gtk.ResponseType.NO)
+        dialog.add_button(tr("Cancel"), Gtk.ResponseType.CANCEL)
+        dialog.add_button(tr("Save"), Gtk.ResponseType.YES)
+        dialog.set_default_response(Gtk.ResponseType.YES)
+        answer = dialog.run()
+        dialog.destroy()
+        return {Gtk.ResponseType.YES: "save", Gtk.ResponseType.NO: "discard"}.get(answer, "cancel")
+
     def open_settings(self):
         dialog = Settings(self)
         dialog.run()
@@ -2673,20 +3194,26 @@ class Window(Gtk.ApplicationWindow):
 
     # ---- chiusura -----------------------------------------------------------------
 
-    def confirm(self, text, detail):
+    def confirm(self, text, detail, accept=None):
         dialog = Gtk.MessageDialog(
             transient_for=self, modal=True,
             message_type=Gtk.MessageType.QUESTION,
             buttons=Gtk.ButtonsType.NONE, text=text)
         dialog.format_secondary_text(detail)
         dialog.add_button(tr("Cancel"), Gtk.ResponseType.CANCEL)
-        dialog.add_button(tr("Close anyway"), Gtk.ResponseType.OK)
+        dialog.add_button(accept or tr("Close anyway"), Gtk.ResponseType.OK)
         dialog.set_default_response(Gtk.ResponseType.CANCEL)
         answer = dialog.run()
         dialog.destroy()
         return answer == Gtk.ResponseType.OK
 
     def on_delete(self, *_):
+        unsaved = self.editor.unsaved()
+        if unsaved:
+            answer = self.ask_save(unsaved)
+            if answer == "cancel" or (answer == "save" and not all(
+                    self.editor.save(doc) for doc in unsaved)):
+                return True
         busy = [tab for tab in self.tabs() if tab.command_running()]
         if busy and not self.confirm(
                 tr("A command is still running"),
@@ -2725,6 +3252,10 @@ class Window(Gtk.ApplicationWindow):
             return True
         if key == "F6":
             self.tree_button.set_active(not self.tree_button.get_active())
+            return True
+        if key == "F4":                 # dal terminale all'editor e ritorno
+            if term is None or not self.editor.get_visible() or not self.editor.focus():
+                self.focus_terminal()
             return True
         if ctrl and key == "comma":
             self.open_settings()
@@ -2912,10 +3443,11 @@ class Settings(Gtk.Dialog):
             switch(window.panel_button.get_active(), window.panel_button.set_active))
 
         section(tr("Files"))
-        chosen = str(app.state.get("editor") or "")
+        chosen = str(app.state.get("editor", "conchiglia") or "")
         self.editors = Gtk.ComboBoxText()
+        self.editors.append("conchiglia", tr("Conchiglia's own editor"))
         self.editors.append("", tr("The system's usual program"))
-        known = {""}
+        known = {"", "conchiglia"}
         for command, name in EDITORS:
             if shutil.which(command):
                 known.add(command)
@@ -2959,7 +3491,7 @@ class Settings(Gtk.Dialog):
         self.editor_entry.set_visible(other)
         chosen = clean_input(self.editor_entry.get_text()).strip() if other \
             else (self.editors.get_active_id() or "")
-        if self.app.state.get("editor", "") != chosen:
+        if self.app.state.get("editor", "conchiglia") != chosen:
             self.app.state["editor"] = chosen
             save_state(self.app.state)
 
@@ -3596,6 +4128,7 @@ class App(Gtk.Application):
     def load_css(self, name):
         theme = THEMES.get(name, THEMES[DEFAULT_THEME])
         bg, fg, accent, panel = (theme[k] for k in ("bg", "fg", "accent", "panel"))
+        cursor, select = theme["cursor"], theme["select"]
         green, red, amber, violet = (theme["palette"][i] for i in (2, 1, 3, 5))
         css = f"""
         @keyframes dissolvenza {{
@@ -3778,6 +4311,27 @@ class App(Gtk.Application):
             background-color: {panel};
             border-left: 1px solid alpha({fg}, 0.08);
         }}
+        .editore, .editore textview, .editore textview text {{
+            background-color: {bg};
+            color: {fg};
+            caret-color: {cursor};
+        }}
+        .editore textview text selection {{
+            background-color: {select};
+            color: {fg};
+        }}
+        .editore .stato {{
+            background-color: alpha({fg}, 0.05);
+            color: alpha({fg}, 0.55);
+            font-size: smaller;
+            padding: 3px 12px;
+        }}
+        .editore .stato .errore {{ color: {red}; }}
+        paned.centro > separator {{
+            background-image: none;
+            background-color: alpha({fg}, 0.14);
+            min-height: 4px;
+        }}
         .albero {{
             background-color: {panel};
             border-right: 1px solid alpha({fg}, 0.08);
@@ -3869,6 +4423,9 @@ class App(Gtk.Application):
         self.load_css(name)
         for tab in self.tabs.values():
             tab.apply_theme(name)
+        for window in self.get_windows():
+            if isinstance(window, Window):
+                window.editor.apply_theme(name)
 
 
 def main():

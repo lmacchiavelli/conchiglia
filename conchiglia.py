@@ -2265,16 +2265,25 @@ class Shell:
         return 0
 
     def editor_command(self):
-        """L'editor con cui aprire i file: quello scelto nella finestra, poi $VISUAL, $EDITOR, nano."""
-        chosen = ""
+        """L'editor con cui aprire i file: quello scelto nella finestra, poi $VISUAL, $EDITOR, nano.
+
+        Restituisce "conchiglia" per l'editor della finestra, la lista delle
+        parole del comando per gli altri, None se non ce n'è nessuno.
+        """
+        in_window = bool(os.environ.get("CONCHIGLIA_EVENTI"))
+        chosen = "conchiglia" if in_window else ""
         try:
             import json
             with open(os.path.join(config_dir(), "finestra.json"), encoding="utf-8") as f:
-                chosen = json.load(f).get("editor") or ""
+                chosen = str(json.load(f).get("editor", chosen) or "")
         except (OSError, ValueError, AttributeError):
             pass
+        if chosen == "conchiglia":
+            if in_window:
+                return chosen
+            chosen = ""
         candidates = [chosen]
-        if os.environ.get("CONCHIGLIA_EVENTI"):
+        if in_window:
             candidates.append("xdg-open")     # nella finestra: il programma solito del sistema
         candidates += [os.environ.get("VISUAL"), os.environ.get("EDITOR"), "nano", "vi", "xdg-open"]
         for candidate in candidates:
@@ -2291,6 +2300,9 @@ class Shell:
         if editor is None:
             self.err(tr("edit: no editor found"))
             return 1
+        if editor == "conchiglia":            # l'editor della finestra: gli si dice quali file aprire
+            self._notify("edit", paths=[os.path.abspath(name) for name in args][:20])
+            return 0
         if os.path.basename(editor[0]) in TERMINAL_EDITORS:
             # Un editor che vive nel terminale: parte come un comando qualunque.
             argv = editor + list(args)

@@ -37,7 +37,7 @@ Conchiglia is three Python files with no third-party Python packages:
 - **Side by side**: one button (or F8) shows all your terminals at once, next to each other — up to three in a row, then a grid. With a single tab open it opens a second one for you. The window grows to make room when the screen allows, and goes back to its size afterwards. Double-click a terminal's title to return to tabs with that one in front.
 - **AI on the prompt**: switch on the ✦ AI button, write "go to the work folder on my desktop" and press Enter — the command appears on your prompt, ready to run. See [below](#ai-on-the-prompt--bring-your-own-key).
 - **Folder tree** on the left (F6): it follows the shell and shows the folder you are in, refreshed after every command. Double-click a folder to `cd` into it, double-click a file to open it; right-click to write its name on the prompt or copy its path. Off by default.
-- **Your editor**: choose in the settings which program opens text files — the system's usual one, a graphical editor such as Text Editor or VS Code, or a terminal editor such as nano, which then runs inside a tab. The same choice is used by a double click in the tree, by Ctrl+click on a path and by the shell's `edit file` command. Files that are not text (images, PDFs) always open with the system's program.
+- **A text editor of its own**: open a file and it appears above the terminal, one tab per file, in the colours of the theme. Save, find, undo and redo, automatic indentation, a warning before you lose unsaved changes or overwrite a file another program changed. It is deliberately simple — no syntax colours — so in the settings you can choose another program instead: the system's usual one, a graphical editor such as VS Code, or a terminal editor such as nano, which then runs inside a tab. Whatever you choose is used by a double click in the tree, by Ctrl+click on a path and by the shell's `edit file` command. Files that are not text (images, PDFs) always open with the system's program.
 - **Clickable paths**: Ctrl+click a line that is a file path — such as the ones `find` prints — to open the file.
 - **Settings** in one place (the gear, or Ctrl+,): colours, animations, side panels, hidden files, editor, AI.
 - **Command panel** on the right, with three pages:
@@ -165,6 +165,7 @@ Type `help` in the shell for the built-in help.
 | Ctrl+Shift+T / Ctrl+Shift+W | New tab / close tab |
 | Ctrl+PageUp / Ctrl+PageDown | Previous / next tab (or terminal, when side by side) |
 | Alt+1 … Alt+9 | Go to tab or terminal 1–9 |
+| F4 | Jump between the editor and the terminal |
 | F6 | Show or hide the folder tree |
 | F7 | AI on the prompt on / off |
 | Ctrl+Enter | Run the line without the AI (AI on) / ask the AI once (AI off) |
@@ -177,11 +178,13 @@ Type `help` in the shell for the built-in help.
 | Ctrl+click on a link or a file path | Open it |
 | Ctrl+, | Settings |
 
+In the editor: Ctrl+S save, Ctrl+F find (Enter next, Shift+Enter previous), Ctrl+Z undo, Ctrl+Shift+Z or Ctrl+Y redo, Ctrl+W close the file, Esc back to the terminal.
+
 ### Shell built-ins
 
 `cd`, `exit`, `export`, `unset`, `alias`, `unalias`, `history`, `jobs`, `fg`, `bg`, `source` (or `.`), `type`, `edit`, `theme` and `help`. The last three also answer to their Italian names, `modifica`, `tema` and `aiuto`.
 
-`edit file` opens a file in the editor chosen in the window's settings; in a plain terminal it uses `$VISUAL`, `$EDITOR`, then nano.
+`edit file` opens a file in the editor chosen in the window's settings — Conchiglia's own, unless you picked another; a file that does not exist yet is created when you save. In a plain terminal it uses `$VISUAL`, `$EDITOR`, then nano.
 
 ### Files
 
@@ -205,6 +208,7 @@ The window starts each shell with two extra environment variables: the path of a
 - No `if`, `for`, `while`, functions or `( )` subshells yet: it is an interactive shell, not a scripting language. Run scripts with `bash script.sh`.
 - Not a login shell; your default shell stays what it was.
 - Linux only so far. The window needs GTK 3 and VTE.
+- The built-in editor is plain: no syntax colours, no line numbers in the margin (the status line shows line and column), UTF-8 files up to 5 MB.
 - Two languages so far, English and Italian. A new one is a dictionary next to the `IT` table at the top of each file. Code comments are still mostly in Italian.
 - The MCP server was tested with a scripted MCP client, not yet with every real one.
 - The AI helper was developed against a local mock of both API styles; if a provider behaves differently, please open an issue with the error text shown at the bottom of the terminal.
