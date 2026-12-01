@@ -23,7 +23,7 @@ import time
 import unicodedata
 
 NAME = "conchiglia"
-VERSION = "0.2"
+VERSION = "0.3"
 
 
 # --------------------------------------------------------------------------

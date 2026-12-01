@@ -2,11 +2,17 @@
 
 # Conchiglia 🐚
 
-A small, friendly Unix shell with its own window: tabs, a side panel of commands, soft animations, an optional AI that turns plain words into commands right on the prompt — with **your own API key from any provider** — and an MCP server so an AI assistant can use the shell — with your consent for every command.
+**The terminal where you can just say what you want.** Write *go to the work folder on my desktop*, press Enter, and the command appears on your prompt, ready to run — with your own AI key, and nothing runs until you press Enter again.
+
+![A Conchiglia window: a sentence typed on the prompt turns into a command, twice](docs/demo.gif)
+
+<sub>Recorded in a real Conchiglia window. For the recording the AI's answers came from a local stand-in, not from a provider.</sub>
+
+**[Install](#install)** · **[AI on the prompt](#ai-on-the-prompt--bring-your-own-key)** · **[Use it with bash or zsh](#using-bash-or-zsh-in-the-window)** · **[Let an AI assistant use it (MCP)](#let-an-ai-assistant-use-the-shell-mcp)**
+
+Conchiglia is a small, friendly Unix shell with its own window: tabs, terminals side by side, a folder tree, a simple text editor, a side panel of commands, soft animations, and an optional AI that turns plain words into commands right on the prompt — with **your own API key from any provider**. It also has an MCP server, so an AI assistant can use the shell with your consent for every command. If you already have a shell you like, the window can host bash or zsh instead.
 
 *Conchiglia* is Italian for "seashell".
-
-![Conchiglia window with two tabs and the command panel](docs/screenshot.png)
 
 Conchiglia is three Python files with no third-party Python packages:
 
@@ -16,7 +22,7 @@ Conchiglia is three Python files with no third-party Python packages:
 | `conchiglia_app.py` | The window: a standalone program (GTK 3 + VTE) that runs the shell directly, so you never open another terminal first. |
 | `conchiglia_mcp.py` | An MCP server that connects an AI assistant to the open window. Standard library only. |
 
-> **Status:** early (0.2) and built for fun. It is a comfortable interactive shell, not a replacement for bash scripts — see [Limitations](#limitations).
+> **Status:** early (0.3) and built for fun. It is a comfortable interactive shell, not a replacement for bash scripts — see [Limitations](#limitations).
 
 ## Features
 
