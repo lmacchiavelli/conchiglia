@@ -92,6 +92,10 @@ IT = {
         'suggerimento',
     'theme: {}: no such theme (choose from: {})':
         'tema: {}: non esiste (scegli tra: {})',
+    'edit: which file?':
+        'edit: quale file?',
+    'edit: no editor found':
+        'edit: nessun editor trovato',
     'invalid expression: {}':
         'espressione non valida: {}',
     'incomplete command: {}':
@@ -823,6 +827,9 @@ CSI_KEYS = {
     "990~": "ai-enter", "991~": "ai-mark",
 }
 
+# Gli editor che lavorano dentro il terminale; gli altri aprono una finestra loro.
+TERMINAL_EDITORS = frozenset("nano pico micro vi vim nvim hx helix kak joe ne mcedit".split())
+
 # Parole che si trovano in una frase e quasi mai tra gli argomenti di un comando.
 SENTENCE_WORDS = frozenset(
     "the a an all my this that these those in on of to for with from into and or how what "
@@ -1308,6 +1315,7 @@ HELP = """\
   export NAME=value      unset NAME              type name
   history [n | -c]       jobs   fg [n]   bg [n]  source file
   theme [name]           help                    exit [code]
+  edit file              open a file in your editor (chosen in the window's settings)
 
 {h}Files{r}
   {rc}
@@ -1344,6 +1352,7 @@ HELP_IT = """\
   export NOME=valore     unset NOME              type nome
   history [n | -c]       jobs   fg [n]   bg [n]  source file
   tema [nome]            aiuto                   exit [codice]
+  edit file              apre un file nel tuo editor (si sceglie nelle impostazioni della finestra)
 
 {h}File{r}
   {rc}
@@ -1391,6 +1400,7 @@ class Shell:
             "jobs": self.b_jobs, "fg": self.b_fg, "bg": self.b_bg,
             "source": self.b_source, ".": self.b_source, "type": self.b_type,
             "tema": self.b_theme, "theme": self.b_theme,
+            "edit": self.b_edit, "modifica": self.b_edit,
             "aiuto": self.b_help, "help": self.b_help,
         }
 
@@ -2252,6 +2262,50 @@ class Shell:
                 f.write(args[0] + "\n")
         except OSError:
             pass
+        return 0
+
+    def editor_command(self):
+        """L'editor con cui aprire i file: quello scelto nella finestra, poi $VISUAL, $EDITOR, nano."""
+        chosen = ""
+        try:
+            import json
+            with open(os.path.join(config_dir(), "finestra.json"), encoding="utf-8") as f:
+                chosen = json.load(f).get("editor") or ""
+        except (OSError, ValueError, AttributeError):
+            pass
+        candidates = [chosen]
+        if os.environ.get("CONCHIGLIA_EVENTI"):
+            candidates.append("xdg-open")     # nella finestra: il programma solito del sistema
+        candidates += [os.environ.get("VISUAL"), os.environ.get("EDITOR"), "nano", "vi", "xdg-open"]
+        for candidate in candidates:
+            words = str(candidate or "").split()
+            if words and self.which(os.path.expanduser(words[0])):
+                return words
+        return None
+
+    def b_edit(self, args):
+        if not args:
+            self.err(tr("edit: which file?"))
+            return 1
+        editor = self.editor_command()
+        if editor is None:
+            self.err(tr("edit: no editor found"))
+            return 1
+        if os.path.basename(editor[0]) in TERMINAL_EDITORS:
+            # Un editor che vive nel terminale: parte come un comando qualunque.
+            argv = editor + list(args)
+            return self.launch([(argv, [], [])], False, " ".join(argv))
+        # Un programma con la sua finestra: parte staccato, e il prompt torna subito.
+        import subprocess
+        groups = [[name] for name in args] if os.path.basename(editor[0]) == "xdg-open" else [list(args)]
+        for names in groups:
+            try:
+                subprocess.Popen(editor + names, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+            except OSError as e:
+                self.err(f"edit: {self._oserror(e)}")
+                return 1
         return 0
 
     def b_help(self, args):

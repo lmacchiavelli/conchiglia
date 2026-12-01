@@ -14,6 +14,7 @@ import re
 import shlex
 import shutil
 import socket
+import subprocess
 import sys
 import threading
 import unicodedata
@@ -116,6 +117,8 @@ IT = {
         "il tema verde",
     "enter a directory":
         "entra in una cartella",
+    "open a file in your editor":
+        "apre un file nel tuo editor",
     "go up one directory":
         "sale di una cartella",
     "list files with details":
@@ -248,8 +251,26 @@ IT = {
         "Albero delle cartelle (F6)",
     "Go up one folder":
         "Sali di una cartella",
-    "Double click: enter a folder · write a file's name on the prompt":
-        "Doppio clic: entra in una cartella · scrive il nome di un file nella riga",
+    "Double click: enter a folder · open a file":
+        "Doppio clic: entra in una cartella · apre un file",
+    "Text Editor":
+        "Editor di testo",
+    "Files":
+        "File",
+    "Open text files with":
+        "Apri i file di testo con",
+    "Used by a double click in the folder tree, by Ctrl+click on a path and by the edit command.":
+        "Vale per il doppio clic nell'albero delle cartelle, per Ctrl+clic su un percorso e per il comando edit.",
+    "The system's usual program":
+        "Il programma solito del sistema",
+    "{} (inside the terminal)":
+        "{} (dentro il terminale)",
+    "Another program…":
+        "Un altro programma…",
+    "The command that starts it":
+        "Il comando che lo avvia",
+    "Cannot start {}":
+        "Non riesco ad avviare {}",
     "(cannot read this folder)":
         "(non posso leggere questa cartella)",
     "(empty)":
@@ -378,6 +399,7 @@ GUIDE = (
     (tr("theme mare"), tr("the blue theme")),
     (tr("theme tramonto"), tr("the orange and pink theme")),
     (tr("theme bosco"), tr("the green theme")),
+    ("edit ", tr("open a file in your editor")),
     ("cd ", tr("enter a directory")),
     ("..", tr("go up one directory")),
     ("ll", tr("list files with details")),
@@ -636,6 +658,8 @@ $(xdg-user-dir PICTURES) or $(xdg-user-dir VIDEOS), for example: cd "$(xdg-user-
 When the user wants to find, list or count their files "on the computer" without naming a place,
 search their home directory (~), not /: the rest of the disk holds system files they did not
 ask about. Search / only when they ask for the whole disk or for system files.
+
+To open a file for editing write: edit <file>  (it starts the editor the user chose).
 
 The shell supports pipes, redirections, && || ;, $VAR, $(command), $((arithmetic)),
 globbing and aliases. It does NOT support if/for/while, functions or ( ) subshells:
@@ -1000,6 +1024,38 @@ def localize_command(command, directory):
     return command
 
 
+# Gli editor che lavorano dentro il terminale; gli altri aprono una finestra loro.
+TERMINAL_EDITORS = frozenset("nano pico micro vi vim nvim hx helix kak joe ne mcedit".split())
+# Quelli che le impostazioni propongono, se sono installati: comando e nome da mostrare.
+EDITORS = (
+    ("gnome-text-editor", tr("Text Editor")), ("gedit", "gedit"), ("code", "Visual Studio Code"),
+    ("codium", "VSCodium"), ("cursor", "Cursor"), ("zed", "Zed"), ("subl", "Sublime Text"),
+    ("kate", "Kate"), ("mousepad", "Mousepad"), ("xed", "Xed"), ("pluma", "Pluma"),
+    ("nano", "nano"), ("micro", "micro"), ("vim", "Vim"), ("nvim", "Neovim"), ("hx", "Helix"),
+)
+
+
+def is_text_file(path):
+    """Vero se il file si può aprire in un editor di testo (non è un'immagine, un PDF, un programma)."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(4096)
+    except OSError:
+        return False
+    if not data:
+        return True
+    if b"\0" in data:
+        return False
+    kind, _unsure = Gio.content_type_guess(path, data)
+    if Gio.content_type_is_a(kind, "text/plain"):
+        return True
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        return error.start >= len(data) - 4      # solo un carattere tagliato a metà in fondo
+    return True
+
+
 def prompt_path(path, base=None):
     """Un percorso scritto come va scritto sul prompt: breve, e tra apici se serve."""
     home = os.path.expanduser("~")
@@ -1084,7 +1140,7 @@ class FileTree(Gtk.Box):
         self.scroller = scroller
         self.pack_start(scroller, True, True, 0)
 
-        hint = Gtk.Label(label=tr("Double click: enter a folder · write a file's name on the prompt"))
+        hint = Gtk.Label(label=tr("Double click: enter a folder · open a file"))
         hint.get_style_context().add_class("nota")
         hint.set_margin_bottom(8)
         hint.set_margin_start(8)
@@ -1191,7 +1247,7 @@ class FileTree(Gtk.Box):
         if row[self.IS_DIR]:
             self.go(row[self.PATH])
         else:
-            self.owner.insert_command(prompt_path(row[self.PATH], self.root) + " ")
+            self.owner.edit_file(row[self.PATH])
 
     def on_button(self, view, event):
         if event.type != Gdk.EventType.BUTTON_PRESS or event.button != 3:
@@ -1209,9 +1265,9 @@ class FileTree(Gtk.Box):
         if is_dir:
             entries.append((tr("Go here"), lambda *_: self.go(path)))
         entries += [
+            (tr("Open"), lambda *_: self.owner.edit_file(path)),
             (tr("Write the name on the prompt"),
              lambda *_: self.owner.insert_command(prompt_path(path, self.root) + " ")),
-            (tr("Open"), lambda *_: open_path(self.owner, path)),
             (tr("Copy the path"), lambda *_: Gtk.Clipboard.get(
                 Gdk.SELECTION_CLIPBOARD).set_text(path, -1)),
         ]
@@ -2567,6 +2623,39 @@ class Window(Gtk.ApplicationWindow):
             self.tree_widened = 0
         return False
 
+    def edit_file(self, path, time=0):
+        """Apre un file: quelli di testo con l'editor scelto nelle impostazioni, gli altri come fa il sistema."""
+        editor = str(self.get_application().state.get("editor") or "").split()
+        if not editor or os.path.isdir(path) or not is_text_file(path):
+            return open_path(self, path, time)
+        if os.path.basename(editor[0]) in TERMINAL_EDITORS:
+            # Un editor da terminale lavora in una scheda: questa se è libera, sennò una nuova.
+            tab = self.current_tab()
+            if tab is None or not tab.child_pid or tab.command_running():
+                tab = self.new_tab(os.path.dirname(path))
+            self.run_when_ready(tab, " ".join(editor) + " " + prompt_path(path, tab.directory()
+                                                                          or os.path.dirname(path)))
+            return True
+        try:
+            subprocess.Popen(editor + [path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            tab = self.current_tab()
+            if tab is not None:
+                tab.say(tr("Cannot start {}").format(editor[0]), error=True)
+            return open_path(self, path, time)
+        return True
+
+    def run_when_ready(self, tab, command, tries=20):
+        """Esegue il comando appena la shell della scheda è partita (una scheda nuova ci mette un attimo)."""
+        if tab not in self.tabs():
+            return False
+        if tab.child_pid and not tab.command_running():
+            self.run_command(command, tab)
+        elif tries > 0:
+            GLib.timeout_add(150, lambda: self.run_when_ready(tab, command, tries - 1) and False)
+        return False
+
     def open_settings(self):
         dialog = Settings(self)
         dialog.run()
@@ -2696,7 +2785,7 @@ class Window(Gtk.ApplicationWindow):
                 while path and not os.path.lexists(path) and " " in path:
                     path = path.rsplit(" ", 1)[0].rstrip()
                 if path and os.path.lexists(path):
-                    open_path(self, path, event.time)
+                    self.edit_file(path, event.time)
                     return True
                 return False
             if link:
@@ -2822,6 +2911,29 @@ class Settings(Gtk.Dialog):
         row(tr("Command panel on the right"),
             switch(window.panel_button.get_active(), window.panel_button.set_active))
 
+        section(tr("Files"))
+        chosen = str(app.state.get("editor") or "")
+        self.editors = Gtk.ComboBoxText()
+        self.editors.append("", tr("The system's usual program"))
+        known = {""}
+        for command, name in EDITORS:
+            if shutil.which(command):
+                known.add(command)
+                self.editors.append(command, tr("{} (inside the terminal)").format(name)
+                                    if command in TERMINAL_EDITORS else name)
+        self.editors.append("*", tr("Another program…"))
+        self.editor_entry = Gtk.Entry()
+        self.editor_entry.set_placeholder_text(tr("The command that starts it"))
+        self.editor_entry.set_text("" if chosen in known else chosen)
+        self.editor_entry.set_no_show_all(True)
+        self.editor_entry.set_visible(chosen not in known)
+        self.editors.set_active_id(chosen if chosen in known else "*")
+        self.editors.connect("changed", self.on_editor)
+        self.editor_entry.connect("changed", self.on_editor)
+        row(tr("Open text files with"), self.editors,
+            tr("Used by a double click in the folder tree, by Ctrl+click on a path and by the edit command."))
+        box.pack_start(self.editor_entry, False, False, 0)
+
         section(tr("AI"))
         self.ai_switch = switch(window.ai_button.get_active(), self.set_ai)
         row(tr("AI on the prompt"), self.ai_switch,
@@ -2841,6 +2953,15 @@ class Settings(Gtk.Dialog):
         except OSError:
             return
         self.app.on_theme_changed()
+
+    def on_editor(self, *_):
+        other = self.editors.get_active_id() == "*"
+        self.editor_entry.set_visible(other)
+        chosen = clean_input(self.editor_entry.get_text()).strip() if other \
+            else (self.editors.get_active_id() or "")
+        if self.app.state.get("editor", "") != chosen:
+            self.app.state["editor"] = chosen
+            save_state(self.app.state)
 
     def set_hidden(self, shown):
         self.app.state["nascosti"] = bool(shown)

@@ -36,9 +36,10 @@ Conchiglia is three Python files with no third-party Python packages:
 - **Tabs**: a new tab opens in the directory of the current one; a spinner on the tab shows a command is still running.
 - **Side by side**: one button (or F8) shows all your terminals at once, next to each other — up to three in a row, then a grid. With a single tab open it opens a second one for you. The window grows to make room when the screen allows, and goes back to its size afterwards. Double-click a terminal's title to return to tabs with that one in front.
 - **AI on the prompt**: switch on the ✦ AI button, write "go to the work folder on my desktop" and press Enter — the command appears on your prompt, ready to run. See [below](#ai-on-the-prompt--bring-your-own-key).
-- **Folder tree** on the left (F6): it follows the shell and shows the folder you are in, refreshed after every command. Double-click a folder to `cd` into it, double-click a file to write its name on the prompt; right-click to open it or copy its path. Off by default.
+- **Folder tree** on the left (F6): it follows the shell and shows the folder you are in, refreshed after every command. Double-click a folder to `cd` into it, double-click a file to open it; right-click to write its name on the prompt or copy its path. Off by default.
+- **Your editor**: choose in the settings which program opens text files — the system's usual one, a graphical editor such as Text Editor or VS Code, or a terminal editor such as nano, which then runs inside a tab. The same choice is used by a double click in the tree, by Ctrl+click on a path and by the shell's `edit file` command. Files that are not text (images, PDFs) always open with the system's program.
 - **Clickable paths**: Ctrl+click a line that is a file path — such as the ones `find` prints — to open the file.
-- **Settings** in one place (the gear, or Ctrl+,): colours, animations, side panels, hidden files, AI.
+- **Settings** in one place (the gear, or Ctrl+,): colours, animations, side panels, hidden files, editor, AI.
 - **Command panel** on the right, with three pages:
   - *Recent* — commands appear live as you run them, with a spinner, then ✔ or ✘, the exit status and the duration.
   - *Favourites* — star a command to keep it, or type one in.
@@ -178,7 +179,9 @@ Type `help` in the shell for the built-in help.
 
 ### Shell built-ins
 
-`cd`, `exit`, `export`, `unset`, `alias`, `unalias`, `history`, `jobs`, `fg`, `bg`, `source` (or `.`), `type`, `theme` and `help`. The last two also answer to their Italian names, `tema` and `aiuto`.
+`cd`, `exit`, `export`, `unset`, `alias`, `unalias`, `history`, `jobs`, `fg`, `bg`, `source` (or `.`), `type`, `edit`, `theme` and `help`. The last three also answer to their Italian names, `modifica`, `tema` and `aiuto`.
+
+`edit file` opens a file in the editor chosen in the window's settings; in a plain terminal it uses `$VISUAL`, `$EDITOR`, then nano.
 
 ### Files
 
@@ -188,7 +191,7 @@ Type `help` in the shell for the built-in help.
 | `~/.config/conchiglia/tema` | The chosen theme |
 | `~/.config/conchiglia/preferiti` | Favourite commands, one per line |
 | `~/.config/conchiglia/ai.json` | AI provider, model and key (mode `0600`) |
-| `~/.config/conchiglia/finestra.json` | Which panels are open and other window choices |
+| `~/.config/conchiglia/finestra.json` | Which panels are open, the editor and other window choices |
 | `~/.local/share/conchiglia/history` | Command history |
 
 `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are respected.
