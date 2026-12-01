@@ -305,6 +305,10 @@ IT = {
         "Non salvare",
     "Files":
         "File",
+    "Shell in new tabs":
+        "Shell delle schede nuove",
+    "Conchiglia's own shell, or one you already use. Tabs that are already open keep theirs.":
+        "La shell di Conchiglia, oppure una che usi già. Le schede già aperte tengono la loro.",
     "Open text files with":
         "Apri i file di testo con",
     "Used by a double click in the folder tree, by Ctrl+click on a path and by the edit command.":
@@ -565,6 +569,132 @@ def find_shell():
         return [sys.executable or "python3", source]
     found = shutil.which("conchiglia")
     return [found] if found else None
+
+
+# --------------------------------------------------------------------------
+# Le altre shell
+# --------------------------------------------------------------------------
+# La finestra può ospitare anche una shell che non è la sua. Quella di
+# Conchiglia le racconta da sola che cosa succede; alle altre lo fa dire un
+# piccolo file di agganci, caricato quando partono, che scrive su una fifo:
+# campi separati da \x1f, messaggi chiusi da \x1e.
+#
+#   start  scheda  comando          il comando sta per partire
+#   end    scheda  esito            è tornato il prompt
+#   enter  scheda  noto  riga       Invio con l'AI accesa: che cosa c'è sul prompt
+#   edit   scheda  cartella  file…  il comando «edit»
+
+HOSTED_SHELLS = (("conchiglia", "Conchiglia"), ("bash", "Bash"))
+
+BASH_HOOKS = r"""# Conchiglia: what lets its window follow a bash it hosts.
+# Written again each time the window starts; changes made here are lost.
+[ -r ~/.bashrc ] && . ~/.bashrc
+
+__conchiglia_send() {
+    [[ -p $CONCHIGLIA_FIFO ]] || return 0
+    local IFS=$'\x1f'
+    { printf '%s\x1e' "$*" 1<>"$CONCHIGLIA_FIFO"; } 2>/dev/null
+    return 0
+}
+
+# Before each prompt: the command, if there was one, is over.
+__conchiglia_precmd() {
+    local status=$?
+    __conchiglia_send end "$CONCHIGLIA_SCHEDA" "$status"
+    return $status
+}
+
+# From PS0, in a subshell: a command is about to run.
+__conchiglia_preexec() {
+    local line
+    line=$(HISTTIMEFORMAT='' builtin history 1 2>/dev/null)
+    if [[ $line =~ ^[[:space:]]*[0-9]+\*?[[:space:]]+(.*)$ ]]; then
+        line=${BASH_REMATCH[1]}
+    else
+        line=
+    fi
+    __conchiglia_send start "$CONCHIGLIA_SCHEDA" "${line:0:900}"
+}
+
+# Enter with the AI on: the window sends this key instead, reads the line and
+# decides whether to run it as it is or to ask the AI for the command.
+__conchiglia_enter() {
+    local line=$READLINE_LINE word known=0
+    word=${line#"${line%%[![:space:]]*}"}
+    word=${word%%[[:space:]]*}
+    if (( ${#line} > 900 )); then
+        known=2
+    elif [[ -n $word ]] && { type -t -- "$word" >/dev/null 2>&1 || [[ -d ${word/#\~/$HOME} ]]; }; then
+        known=1
+    fi
+    __conchiglia_send enter "$CONCHIGLIA_SCHEDA" "$known" "${line:0:900}"
+}
+
+# edit FILE…: opens files with the editor chosen in the window's settings.
+if ! declare -F edit >/dev/null && ! alias edit >/dev/null 2>&1; then
+    edit() {
+        if (( $# == 0 )); then
+            echo "edit: which file?" >&2
+            return 2
+        fi
+        __conchiglia_send edit "$CONCHIGLIA_SCHEDA" "$PWD" "$@"
+    }
+    modifica() { edit "$@"; }
+fi
+
+if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
+    PROMPT_COMMAND=(__conchiglia_precmd "${PROMPT_COMMAND[@]}")
+else
+    PROMPT_COMMAND="__conchiglia_precmd${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
+fi
+PS0=${PS0}'$(__conchiglia_preexec)'
+for __conchiglia_map in emacs vi-insert vi-command; do
+    bind -m "$__conchiglia_map" -x '"\e[990~": __conchiglia_enter' 2>/dev/null
+done
+unset __conchiglia_map
+"""
+
+# Parole che si trovano in una frase e quasi mai tra gli argomenti di un comando
+# (le stesse che usa la shell di Conchiglia).
+SENTENCE_WORDS = frozenset(
+    "the a an all my this that these those in on of to for with from into and or how what "
+    "which where is are every "
+    "il lo la i gli le un una uno di da del della dei delle nel nella nei sul sulla sui per "
+    "con che tutti tutte tutto più e o come dove quale quali mio mia miei mie questo questa "
+    "der die das ein eine und mit für le les des dans pour avec "
+    "el los las con para".split())
+
+
+def looks_like_command(text, known):
+    """Vero se la riga ha l'aria di un comando, falso se sembra una richiesta scritta a parole.
+
+    `known` dice se la prima parola è un comando che la shell conosce. È la
+    stessa regola della shell di Conchiglia, qui per le shell ospitate.
+    """
+    words = text.split()
+    if not words:
+        return True
+    first, rest = words[0], words[1:]
+    if "/" in first or "=" in first or first[0] in "~.$(\"'":
+        return True
+    if not known:
+        return False
+    if len(rest) < 2:
+        return True
+    for word in rest:
+        if word in (".", "..") or word.isdigit():
+            return True
+        if len(word) > 1 and word[0] in "-~$.":
+            return True
+        if any(ch in word for ch in "/|<>;&=*\"`"):
+            return True
+    return not any(word.lower().strip(",.?!:") in SENTENCE_WORDS for word in rest)
+
+
+def hosted_shells():
+    """Le shell tra cui scegliere: quella di Conchiglia, più quelle installate che la finestra sa seguire."""
+    return [(kind, name) for kind, name in HOSTED_SHELLS
+            if kind == "conchiglia" or shutil.which(kind)]
 
 
 # Anche con «non chiedere più», per questi comandi si chiede sempre. È una rete
@@ -2081,6 +2211,14 @@ class Tab(Gtk.Overlay):
         self.ai_waiting = None      # la richiesta all'AI in corso, se c'è
         self.ai_line = None         # la linea che scorre mentre l'AI pensa
         self.toast_timer = 0
+        self.shell = "conchiglia"   # quale shell c'è dentro: quella di Conchiglia o una ospitata
+        self.running = False        # shell ospitata: tra «start» ed «end»
+        self.started = 0            # … e quando è arrivato «start»
+        self.event_seq = 0
+        self.held = []              # … messaggi in attesa che lo schermo mostri il comando
+        self.held_timer = 0
+        self.ai_text = None         # … la proposta dell'AI rimasta sul prompt
+        self.spot = None            # … dove sta sullo schermo il comando che parte
         self.get_style_context().add_class("scheda")
 
         term = self.term = Vte.Terminal()
@@ -2152,17 +2290,23 @@ class Tab(Gtk.Overlay):
     # ---- la shell dentro la scheda -------------------------------------------
 
     def start_shell(self, directory):
-        argv = find_shell()
-        if not argv:
-            self.term.feed(
-                tr("Cannot find the «conchiglia» command.\r\nIt should be in ~/.local/bin/conchiglia.\r\n").encode())
-            return
-        if not directory or not os.path.isdir(directory):
-            directory = os.path.expanduser("~")
         app = self.owner.get_application()
         env = [f"CONCHIGLIA_SCHEDA={self.tab_id}"]
-        if app.socket_path:
-            env.append(f"CONCHIGLIA_EVENTI={app.socket_path}")
+        kind = app.shell_kind()
+        argv = app.hosted_command(kind)
+        if argv:                # una shell ospitata: parla attraverso la fifo
+            self.shell = kind
+            env += [f"CONCHIGLIA_FIFO={app.fifo_path}", "CONCHIGLIA_EVENTI="]
+        else:
+            argv = find_shell()
+            if not argv:
+                self.term.feed(
+                    tr("Cannot find the «conchiglia» command.\r\nIt should be in ~/.local/bin/conchiglia.\r\n").encode())
+                return
+            if app.socket_path:
+                env.append(f"CONCHIGLIA_EVENTI={app.socket_path}")
+        if not directory or not os.path.isdir(directory):
+            directory = os.path.expanduser("~")
         try:
             self.term.spawn_async(
                 Vte.PtyFlags.DEFAULT, directory, argv, env,
@@ -2212,6 +2356,56 @@ class Tab(Gtk.Overlay):
         while lines and not lines[-1]:
             lines.pop()
         return "\n".join(lines)[-30000:]
+
+    def row_text(self, row):
+        result = self.term.get_text_range_format(
+            Vte.Format.TEXT, row, 0, row, self.term.get_column_count())
+        text = result[0] if isinstance(result, tuple) else result
+        return (text or "").rstrip("\n")
+
+    def find_command(self, command, lowest=None):
+        """Dove si legge sullo schermo il comando appena dato: (prima riga, ultima riga, celle), o None.
+
+        Serve con le shell ospitate: non si sa quanto è lungo il loro prompt, e
+        il testo del comando arriva dalla cronologia, che non sempre lo registra.
+        """
+        needle = command.strip()
+        if not needle or "\n" in needle:
+            return None
+        newest = self.command_row()
+        # Di solito è la riga sopra il cursore; se si guarda in ritardo (lowest)
+        # il comando può avere già scritto, e lo si cerca anche più su.
+        oldest = newest if lowest is None else max(lowest, newest - 40)
+        for last in range(newest, max(-1, oldest - 1), -1):
+            text = ""
+            for first in range(last, max(-1, last - 12), -1):
+                text = self.row_text(first) + text
+                shown = text.rstrip()
+                if shown == needle or shown.endswith(" " + needle):    # dopo il prompt, in fondo alla riga
+                    cells = cell_width(shown) if first == last else self.term.get_column_count()
+                    return first, last, cells
+        return None
+
+    def command_row(self):
+        """La riga su cui finisce il comando appena dato: quella del cursore, o quella sopra se è già andato a capo."""
+        column, row = self.term.get_cursor_position()
+        return row - (0 if column > 0 else 1)
+
+    def title_from_directory(self):
+        """Per una shell ospitata che non dà un titolo alla scheda: il nome della cartella."""
+        if self.term.get_window_title():
+            return
+        folder = self.directory() or ""
+        home = os.path.expanduser("~")
+        if folder == home or folder.startswith(home + "/"):
+            folder = "~" + folder[len(home):]
+        title = folder or TITLE
+        if title == self.title:
+            return
+        self.title = title
+        self.label.set_text(os.path.basename(folder) or folder or "~")
+        self.header.set_tooltip_text(title)
+        self.owner.tab_title_changed(self)
 
     def set_busy(self, busy):
         self.spinner.set_visible(busy)
@@ -2354,11 +2548,15 @@ class Tab(Gtk.Overlay):
         lines = command.split("\n") or [""]
         widths = [cell_width(line) + 2 for line in lines]  # il «❯ » davanti
         rows = sum(max(1, math.ceil(width / columns)) for width in widths)
+        first, cells = first_output - rows, min(columns, max(widths)) if rows == len(lines) else columns
+        if self.shell != "conchiglia":      # il prompt non è il nostro: lo si è cercato sullo schermo
+            spot, self.spot = self.spot, None
+            first, last, cells = spot or (first_output - len(lines), first_output - 1, columns)
+            first_output = last + 1
         if self.alive(self.sweep) and self.sweep["release"] is None:
             self.sweep["release"] = GLib.get_monotonic_time() / 1000   # quello di prima lascia il posto
         self.sweep = self.add_effect(
-            "sweep", first=first_output - rows, last=first_output - 1,
-            cells=min(columns, max(widths)) if rows == len(lines) else columns,
+            "sweep", first=first, last=first_output - 1, cells=cells,
             release=None, failed=None, flash=False)
         self.add_effect("veil", row=first_output, duration=VEIL_OUTPUT)
         self.runline = self.add_effect("runline", stop=None)
@@ -2456,6 +2654,8 @@ class Tab(Gtk.Overlay):
         short = self.title
         if short.endswith(" · conchiglia"):
             short = short[:-len(" · conchiglia")]
+        if self.shell != "conchiglia":      # «utente@computer: cartella»: sulla scheda basta la cartella
+            short = re.sub(r"^[^\s@:]+@[^\s@:]+:\s*(?=\S)", "", short)
         self.label.set_text(short or "~")
         self.header.set_tooltip_text(self.title)
         self.owner.tab_title_changed(self)
@@ -2939,7 +3139,8 @@ class Window(Gtk.ApplicationWindow):
             tab.hush()
             tab.set_busy(True)
             tab.command_started(str(message.get("cmd", "")))
-            self.panel.command_started(tab, event_id, str(message.get("cmd", "")))
+            if str(message.get("cmd", "")).strip():     # una shell ospitata non sempre sa dirlo
+                self.panel.command_started(tab, event_id, str(message.get("cmd", "")))
         elif kind == "end":
             tab.set_busy(False)
             try:
@@ -2959,6 +3160,81 @@ class Window(Gtk.ApplicationWindow):
             for path in paths[:20] if isinstance(paths, list) else []:
                 if isinstance(path, str) and os.path.isabs(path):
                     self.edit_file(path)
+
+    # ---- le shell ospitate -----------------------------------------------------------
+    # Dicono meno cose della shell di Conchiglia, e in un altro modo: qui diventano
+    # gli stessi messaggi, così il resto della finestra non vede la differenza.
+
+    def on_hosted_event(self, tab, kind, fields):
+        if tab.held:                    # c'è un comando in attesa di conferma: in fila
+            tab.held.append((kind, fields, GLib.get_monotonic_time()))
+            return
+        if kind == "start" and not tab.running:
+            command = fields[0] if fields else ""
+            tab.spot = tab.find_command(command)
+            if tab.spot is None and command.strip() and "\n" not in command.strip():
+                # Sullo schermo non c'è (ancora?): un attimo, poi si decide.
+                row = tab.command_row()
+                tab.held = [(kind, fields, GLib.get_monotonic_time())]
+                tab.held_timer = GLib.timeout_add(45, self.release_held, tab, row)
+                return
+        self.hosted_event(tab, kind, fields, GLib.get_monotonic_time())
+
+    def release_held(self, tab, row):
+        tab.held_timer = 0
+        held, tab.held = tab.held, []
+        if tab not in self.tabs():
+            return False
+        for index, (kind, fields, when) in enumerate(held):
+            if index == 0:
+                tab.spot = tab.find_command(fields[0], lowest=row)
+                if tab.spot is None:    # la cronologia parlava di un altro comando
+                    fields, tab.spot = [""], (row, row, tab.term.get_column_count())
+            self.hosted_event(tab, kind, fields, when)
+        return False
+
+    def hosted_event(self, tab, kind, fields, when):
+        event_id = f"h{tab.tab_id}-{tab.event_seq}"
+        if kind == "start":
+            if tab.running:
+                return
+            tab.running, tab.started, tab.ai_text = True, when, None
+            tab.event_seq += 1
+            self.on_shell_event(tab, {"t": "start", "id": f"h{tab.tab_id}-{tab.event_seq}",
+                                      "cmd": fields[0] if fields else ""})
+        elif kind == "end":
+            status = fields[0] if fields else 0
+            if tab.running:
+                tab.running = False
+                self.on_shell_event(tab, {"t": "end", "id": event_id, "status": status,
+                                          "dur": round((when - tab.started) / 1e6, 3)})
+            else:
+                # Un prompt nuovo senza comando: il primo, un Invio a vuoto, un commento.
+                if tab is self.current_tab():
+                    self.sync_tree(refresh=True)
+                try:
+                    self.get_application().control.command_finished(tab, int(status), 0.0)
+                except (TypeError, ValueError):
+                    pass
+            tab.title_from_directory()
+        elif kind == "enter" and len(fields) >= 2:
+            self.hosted_enter(tab, fields[0], fields[1])
+        elif kind == "edit" and len(fields) >= 2:
+            paths = [os.path.normpath(os.path.join(fields[0], os.path.expanduser(name)))
+                     for name in fields[1:21] if name]
+            self.on_shell_event(tab, {"t": "edit", "paths": paths})
+
+    def hosted_enter(self, tab, known, line):
+        """Invio con l'AI accesa in una shell ospitata: la riga si esegue, o va tradotta?"""
+        if not tab.child_pid or tab.running or tab.command_running() or tab.ai_waiting is not None:
+            return
+        proposal = tab.ai_text is not None and line == tab.ai_text[:len(line)] and len(line) in (
+            len(tab.ai_text), 900)
+        if (known == "2" or proposal or looks_like_command(line, known == "1")
+                or not ai_ready(self.get_application().ai_config)):
+            tab.term.feed_child(b"\r")
+        else:
+            self.ai_request(tab, line)
 
     # ---- l'AI sul prompt -----------------------------------------------------------
     # Con il pulsante acceso, Invio non va dritto alla shell: la finestra le manda
@@ -2994,7 +3270,7 @@ class Window(Gtk.ApplicationWindow):
             return True                       # l'AI sta già rispondendo
         app = self.get_application()
         wanted = self.ai_button.get_active() != ctrl     # Ctrl+Invio fa il contrario del pulsante
-        if wanted and tab.child_pid and not tab.command_running():
+        if wanted and tab.child_pid and not tab.command_running() and not tab.running:
             if ai_ready(app.ai_config):
                 tab.hush()
                 tab.term.feed_child(b"\x1b[990~")
@@ -3060,8 +3336,11 @@ class Window(Gtk.ApplicationWindow):
         tab.term.paste_text(command)
         if same:
             tab.term.feed_child(b"\r")        # era già un comando: si esegue com'è
-        else:
-            tab.term.feed_child(b"\x1b[991~")  # è la proposta dell'AI: Invio la esegue
+        else:                                   # è la proposta dell'AI: Invio la esegue
+            if tab.shell == "conchiglia":
+                tab.term.feed_child(b"\x1b[991~")
+            else:
+                tab.ai_text = command
             tab.say("✦ " + (why or tr("Press Enter to run it.")), seconds=9)
         return False
 
@@ -3593,6 +3872,18 @@ class Settings(Gtk.Dialog):
         row(tr("Command panel on the right"),
             switch(window.panel_button.get_active(), window.panel_button.set_active))
 
+        shells = hosted_shells()
+        if len(shells) > 1:
+            section("Shell")
+            self.shells = Gtk.ComboBoxText()
+            for kind, name in shells:
+                self.shells.append(kind, name)
+            self.shells.set_active_id(app.shell_kind())
+            self.shells.connect("changed", lambda combo: app.set_shell(combo.get_active_id()))
+            row(tr("Shell in new tabs"), self.shells,
+                tr("Conchiglia's own shell, or one you already use. "
+                   "Tabs that are already open keep theirs."))
+
         section(tr("Files"))
         chosen = str(app.state.get("editor", "conchiglia") or "")
         self.editors = Gtk.ComboBoxText()
@@ -3956,7 +4247,7 @@ class Control:
     @staticmethod
     def describe(tab):
         return {"tab": tab.tab_id, "title": tab.title, "directory": tab.directory(),
-                "busy": tab.command_running(),
+                "shell": tab.shell, "busy": tab.command_running(),
                 "active": tab is tab.owner.current_tab() and tab.owner.is_active()}
 
     # ---- le richieste -----------------------------------------------------------------
@@ -4125,6 +4416,10 @@ class App(Gtk.Application):
         self.last_tab_id = 0
         self.socket = None
         self.socket_path = None
+        self.fifo = None            # il canale delle shell ospitate
+        self.fifo_path = None
+        self.fifo_data = b""
+        self.hooks = {}             # shell ospitata → il file con i suoi agganci
         self.control = None
 
     def do_startup(self):
@@ -4140,6 +4435,7 @@ class App(Gtk.Application):
         self.favorites = read_commands(os.path.join(config_dir(), "preferiti"))
         self.ai_config = load_ai_config()
         self.open_socket()
+        self.open_fifo()
         self.control = Control(self)
         # Quando nella shell si scrive «tema nome», la finestra cambia colore con lei.
         try:
@@ -4161,6 +4457,13 @@ class App(Gtk.Application):
             try:
                 os.unlink(self.socket_path)
             except OSError:
+                pass
+        if self.fifo is not None:
+            os.close(self.fifo)
+        for path in [self.fifo_path, *self.hooks.values()]:
+            try:
+                os.unlink(path)
+            except (OSError, TypeError):
                 pass
         Gtk.Application.do_shutdown(self)
 
@@ -4238,7 +4541,7 @@ class App(Gtk.Application):
         try:
             os.makedirs(folder, mode=0o700, exist_ok=True)
             for name in os.listdir(folder):   # avanzi di finestre chiuse male
-                match = re.fullmatch(r"(?:eventi|controllo)-(\d+)\.sock", name)
+                match = re.fullmatch(r"(?:eventi|controllo|agganci)-(\d+)\.(?:sock|fifo|bash)", name)
                 if match and not os.path.exists(f"/proc/{match.group(1)}"):
                     os.unlink(os.path.join(folder, name))
             path = os.path.join(folder, f"eventi-{os.getpid()}.sock")
@@ -4269,6 +4572,74 @@ class App(Gtk.Application):
             if tab is not None and isinstance(tab.owner, Window):
                 tab.owner.on_shell_event(tab, message)
         return True
+
+    # ---- le shell ospitate ------------------------------------------------------
+
+    def open_fifo(self):
+        """Il canale su cui scrivono le shell ospitate: bash non sa usare l'indirizzo qui sopra."""
+        folder = os.path.join(GLib.get_user_runtime_dir(), "conchiglia")
+        path = os.path.join(folder, f"eventi-{os.getpid()}.fifo")
+        try:
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            if os.path.lexists(path):
+                os.unlink(path)
+            os.mkfifo(path, 0o600)
+            fifo = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+        except OSError:
+            return
+        self.fifo, self.fifo_path = fifo, path
+        GLib.io_add_watch(fifo, GLib.IO_IN, self.on_fifo)
+
+    def on_fifo(self, *_):
+        while True:
+            try:
+                data = os.read(self.fifo, 65536)
+            except (BlockingIOError, InterruptedError):
+                break
+            except OSError:
+                return False
+            if not data:
+                break
+            self.fifo_data += data
+        *records, self.fifo_data = self.fifo_data.split(b"\x1e")
+        if len(self.fifo_data) > 65536:     # un messaggio che non finisce mai non è un messaggio
+            self.fifo_data = b""
+        for record in records:
+            fields = record.decode("utf-8", "replace").split("\x1f")
+            try:
+                tab = self.tabs.get(int(fields[1]))
+            except (ValueError, IndexError):
+                continue
+            if tab is not None and tab.shell != "conchiglia" and isinstance(tab.owner, Window):
+                tab.owner.on_hosted_event(tab, fields[0], fields[2:])
+        return True
+
+    def shell_kind(self):
+        """La shell delle schede nuove: quella di Conchiglia, o una ospitata scelta nelle impostazioni."""
+        kind = self.state.get("shell", "conchiglia")
+        return kind if kind in dict(hosted_shells()) else "conchiglia"
+
+    def set_shell(self, kind):
+        if kind in dict(HOSTED_SHELLS) and self.state.get("shell", "conchiglia") != kind:
+            self.state["shell"] = kind
+            save_state(self.state)
+
+    def hosted_command(self, kind):
+        """Il comando che avvia una shell ospitata con i suoi agganci; None se non si può."""
+        program = shutil.which(kind) if kind == "bash" else None
+        if not program or not self.fifo_path:
+            return None
+        path = self.hooks.get(kind)
+        if path is None:
+            path = os.path.join(os.path.dirname(self.fifo_path), f"agganci-{os.getpid()}.{kind}")
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(BASH_HOOKS)
+                os.chmod(path, 0o600)
+            except OSError:
+                return None
+            self.hooks[kind] = path
+        return [program, "--rcfile", path]
 
     # ---- preferiti ---------------------------------------------------------------
 
