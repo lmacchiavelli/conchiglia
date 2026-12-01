@@ -819,7 +819,18 @@ CSI_KEYS = {
     "1~": "home", "4~": "end", "7~": "home", "8~": "end", "3~": "delete",
     "1;5C": "word-right", "1;5D": "word-left", "1;3C": "word-right",
     "1;3D": "word-left", "3;5~": "kill-word-right", "200~": "paste",
+    # Due tasti che esistono solo nella finestra di Conchiglia, per l'AI sul prompt.
+    "990~": "ai-enter", "991~": "ai-mark",
 }
+
+# Parole che si trovano in una frase e quasi mai tra gli argomenti di un comando.
+SENTENCE_WORDS = frozenset(
+    "the a an all my this that these those in on of to for with from into and or how what "
+    "which where is are every "
+    "il lo la i gli le un una uno di da del della dei delle nel nella nei sul sulla sui per "
+    "con che tutti tutte tutto più e o come dove quale quali mio mia miei mie questo questa "
+    "der die das ein eine und mit für le les des dans pour avec "
+    "el los las con para".split())
 SS3_KEYS = {"A": "up", "B": "down", "C": "right", "D": "left", "H": "home",
             "F": "end"}
 
@@ -840,6 +851,7 @@ class Editor:
         self.hist_idx = None
         self.hist_prefix = ""
         self.hist_saved = ""
+        self.from_ai = False       # la riga l'ha proposta l'AI: Invio la esegue
 
     # --- tasti ---
 
@@ -1132,6 +1144,7 @@ class Editor:
         self.pos = 0
         self.cur_row = 0
         self.hist_idx = None
+        self.from_ai = False
         old = termios.tcgetattr(self.fd)
         new = termios.tcgetattr(self.fd)
         new[0] &= ~(termios.IXON | termios.ICRNL | termios.INLCR | termios.IGNCR
@@ -1156,6 +1169,16 @@ class Editor:
             n = len(buf)
             if key not in ("up", "down", "\x10", "\x0e"):
                 self.hist_idx = None
+
+            if key == "ai-mark":      # la finestra ha appena scritto qui il comando dell'AI
+                self.from_ai = bool(buf)
+                continue
+            if key == "ai-enter":     # Invio con l'AI accesa: è un comando o una richiesta a parole?
+                text = "".join(buf)
+                if text.strip() and not self.from_ai and not sh.looks_like_command(text):
+                    sh._notify("ai", line=text[:2000])
+                    continue
+                key = "\r"
 
             if key in ("\r", "\n"):
                 text = "".join(buf)
@@ -1237,6 +1260,8 @@ class Editor:
                 self._insert(key)
             else:
                 continue
+            if not self.buf:
+                self.from_ai = False
             self.refresh()
 
 
@@ -1562,6 +1587,31 @@ class Shell:
             return True
         name = os.path.expanduser(name)
         return self.which(name) is not None or os.path.isdir(name)
+
+    def looks_like_command(self, text):
+        """Vero se la riga ha l'aria di un comando, falso se sembra una richiesta scritta a parole.
+
+        Serve solo nella finestra, con l'AI accesa: decide se Invio esegue la
+        riga o la passa all'AI perché la traduca in un comando.
+        """
+        words = text.split()
+        if not words:
+            return True
+        first, rest = words[0], words[1:]
+        if "/" in first or "=" in first or first[0] in "~.$(\"'":
+            return True
+        if not self.is_command(first):
+            return False
+        if len(rest) < 2:
+            return True
+        for word in rest:
+            if word in (".", "..") or word.isdigit():
+                return True
+            if len(word) > 1 and word[0] in "-~$.":
+                return True
+            if any(ch in word for ch in "/|<>;&=*\"`"):
+                return True
+        return not any(word.lower().strip(",.?!:") in SENTENCE_WORDS for word in rest)
 
     def command_names(self):
         if self._commands is None:

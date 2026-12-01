@@ -79,10 +79,6 @@ IT = {
         "Qui compaiono i comandi\nman mano che li esegui.",
     "No favourites yet.\nType one below, or press\nthe star next to a command.":
         "Nessun preferito.\nScrivine uno qui sotto, oppure\npremi la stella accanto a un comando.",
-    "Say in your own words what you want to do:\nthe AI suggests the command, you decide.\n\nYou need a key from a provider of your choice:\npress the gear below.":
-        "Chiedi con parole tue che cosa vuoi fare:\nl'AI propone il comando, tu decidi se usarlo.\n\nServe una chiave di un fornitore a scelta:\npremi l'ingranaggio qui sotto.",
-    "exit {}":
-        "uscita {}",
     "Unexpected error: {}":
         "Errore inatteso: {}",
     "Cannot find the «conchiglia» command.\r\nIt should be in ~/.local/bin/conchiglia.\r\n":
@@ -173,8 +169,6 @@ IT = {
         "Togli dai preferiti",
     "Add to favourites":
         "Aggiungi ai preferiti",
-    "asking…":
-        "sto chiedendo…",
     "Search commands…":
         "Cerca un comando…",
     "Recent":
@@ -183,12 +177,6 @@ IT = {
         "Preferiti",
     "Add a command and press Enter":
         "Aggiungi un comando e premi Invio",
-    "Ask the AI for a command…":
-        "Chiedi un comando all'AI…",
-    "AI provider and key":
-        "Fornitore e chiave dell'AI",
-    "Click writes the command on the prompt · ▶ runs it":
-        "Un clic scrive il comando nella riga · ▶ lo esegue",
     "No answer.":
         "Nessuna risposta.",
     "Close tab (Ctrl+Shift+W)":
@@ -203,6 +191,24 @@ IT = {
         "Affiancati: tutti i terminali insieme (F8)",
     "Side by side":
         "Affianca i terminali",
+    "AI on the prompt (F7): write what you want in plain words and press Enter, the command is written for you. Right-click for the settings.":
+        "AI sul prompt (F7): scrivi a parole quello che vuoi e premi Invio, il comando viene scritto per te. Clic destro per le impostazioni.",
+    "✦ The AI is writing the command…":
+        "✦ L'AI sta scrivendo il comando…",
+    "✦ AI on: write what you want in plain words and press Enter. Ctrl+Enter runs the line exactly as written.":
+        "✦ AI accesa: scrivi a parole quello che vuoi e premi Invio. Ctrl+Invio esegue la riga così com'è.",
+    "AI off: Enter runs what you write. Ctrl+Enter asks the AI once.":
+        "AI spenta: Invio esegue quello che scrivi. Ctrl+Invio chiede all'AI una volta sola.",
+    "The AI is not set up yet: right-click the ✦ AI button.":
+        "L'AI non è ancora impostata: clic destro sul pulsante ✦ AI.",
+    "Press Enter to run it.":
+        "Premi Invio per eseguirlo.",
+    "AI settings…":
+        "Impostazioni dell'AI…",
+    "exit {}":
+        "uscita {}",
+    "Click writes the command on the prompt · ▶ runs it":
+        "Un clic scrive il comando nella riga · ▶ lo esegue",
     "Back to tabs":
         "Torna alle schede",
     "A command is still running in this tab":
@@ -545,21 +551,28 @@ PROVIDERS = (
 )
 ANTHROPIC_VERSION = "2026-10-21"
 
-AI_SYSTEM = """You suggest shell commands for "Conchiglia", an interactive shell on Linux.
+AI_SYSTEM = """You turn what the user typed on the prompt of "Conchiglia", an interactive shell on
+Linux, into the command they meant.
 
-Reply with at most 3 suggestions, best first. Each suggestion is exactly two lines:
-CMD: <a single-line command>
-WHY: <one short sentence, in the same language as the user's request>
+Reply with exactly two lines and nothing else (no introduction, no code fences):
+CMD: <one single-line command>
+WHY: <one short sentence saying what it does, in the same language the user wrote in>
 
-Write nothing else: no introduction, no code fences, no numbering.
+If the text is already a valid command, return it unchanged. If it is a command with a typo,
+return it corrected. If you cannot turn it into a command, leave CMD: empty and say why in WHY:.
+
+You see only this one line: you do not know the current directory or which files exist. Use the
+names the user gave. For the user's standard folders do not guess a name: write
+$(xdg-user-dir DESKTOP), $(xdg-user-dir DOCUMENTS), $(xdg-user-dir DOWNLOAD), $(xdg-user-dir MUSIC),
+$(xdg-user-dir PICTURES) or $(xdg-user-dir VIDEOS), for example: cd "$(xdg-user-dir DESKTOP)/work"
 
 The shell supports pipes, redirections, && || ;, $VAR, $(command), $((arithmetic)),
 globbing and aliases. It does NOT support if/for/while, functions or ( ) subshells:
 use external tools such as find, xargs or awk instead.
 
-The user reads your suggestion and decides whether to run it. Do not suggest
-commands that delete or overwrite data unless the request asks for exactly that,
-and when a command changes or removes something, say so plainly in WHY."""
+The command is written on the user's prompt and they decide whether to run it. Do not write
+commands that delete or overwrite data unless the request asks for exactly that, do not add sudo
+unless it is needed, and when a command changes or removes something, say so plainly in WHY."""
 
 
 class AIError(Exception):
@@ -674,7 +687,7 @@ def ai_models(config):
 
 
 def ai_ask(config, question):
-    """Manda la domanda (e nient'altro) al fornitore scelto; restituisce il testo della risposta."""
+    """Manda la riga scritta (e nient'altro) al fornitore scelto; restituisce il testo della risposta."""
     kind, base = ai_base(config)
     headers = ai_headers(kind, ai_key(config))
     if kind == "anthropic":
@@ -730,7 +743,7 @@ class CommandRow(Gtk.ListBoxRow):
         super().__init__()
         self.panel = panel
         self.command = command
-        self.kind = kind          # "recent", "favorite", "guide" oppure "ai"
+        self.kind = kind          # "recent", "favorite" oppure "guide"
         self.event_id = None
         self.tab_id = None
         self.search_text = (command + " " + note).lower()
@@ -769,12 +782,6 @@ class CommandRow(Gtk.ListBoxRow):
         texts.pack_start(label, False, False, 0)
         self.note = Gtk.Label(label=note, xalign=0)
         self.note.set_ellipsize(Pango.EllipsizeMode.END)
-        if kind == "ai":   # i suggerimenti dell'AI si leggono per intero
-            for text in (label, self.note):
-                text.set_line_wrap(True)
-                text.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-                text.set_lines(4)
-                text.set_max_width_chars(24)
         self.note.get_style_context().add_class("nota")
         self.note.set_no_show_all(True)
         self.note.set_visible(bool(note))
@@ -842,53 +849,84 @@ class CommandRow(Gtk.ListBoxRow):
                          lambda: self.destroy() or False)
 
 
-class QuestionRow(Gtk.ListBoxRow):
-    """La domanda fatta all'AI: gira finché non arriva la risposta."""
+SPECIAL_DIRS = {
+    "DESKTOP": GLib.UserDirectory.DIRECTORY_DESKTOP,
+    "DOCUMENTS": GLib.UserDirectory.DIRECTORY_DOCUMENTS,
+    "DOWNLOAD": GLib.UserDirectory.DIRECTORY_DOWNLOAD,
+    "MUSIC": GLib.UserDirectory.DIRECTORY_MUSIC,
+    "PICTURES": GLib.UserDirectory.DIRECTORY_PICTURES,
+    "VIDEOS": GLib.UserDirectory.DIRECTORY_VIDEOS,
+    "TEMPLATES": GLib.UserDirectory.DIRECTORY_TEMPLATES,
+    "PUBLICSHARE": GLib.UserDirectory.DIRECTORY_PUBLIC_SHARE,
+}
+PLAIN_PATH = r"[\w.+/-]+"
 
-    command = None
 
-    def __init__(self, question):
-        super().__init__()
-        self.search_text = question.lower()
-        self.set_activatable(False)
-        self.revealer = Gtk.Revealer()
-        self.revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
-        self.revealer.set_transition_duration(380)
-        self.add(self.revealer)
-        self.box = Gtk.Box(spacing=8)
-        self.box.set_border_width(6)
-        self.revealer.add(self.box)
-        self.spinner = Gtk.Spinner()
-        self.spinner.set_valign(Gtk.Align.START)
-        self.spinner.set_size_request(18, 18)
-        self.spinner.start()
-        self.box.pack_start(self.spinner, False, False, 0)
-        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        label = Gtk.Label(label=question, xalign=0)
-        label.set_line_wrap(True)
-        label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        label.get_style_context().add_class("domanda")
-        texts.pack_start(label, False, False, 0)
-        self.note = Gtk.Label(label=tr("asking…"), xalign=0)
-        self.note.set_line_wrap(True)
-        self.note.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        self.note.set_selectable(True)
-        self.note.get_style_context().add_class("nota")
-        texts.pack_start(self.note, False, False, 0)
-        self.box.pack_start(texts, True, True, 0)
-        self.show_all()
+def real_spelling(path):
+    """Lo stesso percorso con maiuscole e minuscole come sono sul disco (lavori → Lavori).
 
-    def appear(self, delay=0, flash=False):
-        CommandRow.appear(self, delay, flash)
+    Si ferma al primo nome che non esiste o che non è chiaro quale sia.
+    """
+    if os.path.lexists(path):
+        return path
+    parts = path.strip("/").split("/")
+    done = "/"
+    for index, name in enumerate(parts):
+        if not os.path.lexists(os.path.join(done, name)):
+            try:
+                same = [entry for entry in os.listdir(done) if entry.casefold() == name.casefold()]
+            except OSError:
+                same = []
+            if len(same) != 1:
+                return os.path.join(done, *parts[index:])
+            name = same[0]
+        done = os.path.join(done, name)
+    return done
 
-    def finish(self, note="", error=False):
-        self.spinner.stop()
-        self.spinner.set_opacity(0)
-        self.note.set_text(note)
-        self.note.set_visible(bool(note))
-        if error:
-            self.note.get_style_context().add_class("errore")
-        play_class(self.box, "entra", 1000)
+
+def localize_command(command, directory):
+    """Adatta a questo computer il comando scritto dall'AI, che i nomi veri non li conosce.
+
+    Mette il nome vero delle cartelle standard al posto di $(xdg-user-dir …) e
+    corregge maiuscole e minuscole dei percorsi che esistono. Tutto qui sul
+    computer: all'AI non viene mandato nessun nome di file.
+    """
+    home = os.path.expanduser("~")
+    directory = directory or home
+
+    def special(match):
+        folder = SPECIAL_DIRS.get(match.group(1).upper())
+        path = GLib.get_user_special_dir(folder) if folder is not None else None
+        return path if path and re.fullmatch(PLAIN_PATH, path) else match.group(0)
+
+    command = re.sub(r"\$\(\s*xdg-user-dir\s+(\w+)\s*\)", special, command)
+    # Le virgolette attorno a un percorso semplice non servono più.
+    command = re.sub(r'(?<!\S)"(/%s)"(?!\S)' % PLAIN_PATH, r"\1", command)
+
+    def fix(word):
+        tilde = word.startswith("~")
+        absolute = tilde or word.startswith("/")
+        path = os.path.normpath(home + word[1:] if tilde else os.path.join(directory, word))
+        fixed = real_spelling(path)
+        in_home = fixed == home or fixed.startswith(home + "/")
+        if fixed == path and (tilde or not absolute or not in_home):
+            return word                 # niente da correggere né da accorciare
+        if not re.fullmatch(PLAIN_PATH, fixed):
+            return word
+        if in_home:
+            result = "~" + fixed[len(home):]
+        else:
+            result = fixed if absolute else os.path.relpath(fixed, directory)
+        return result + ("/" if word.endswith("/") and not result.endswith("/") else "")
+
+    # Le parole che sono percorsi: cominciano con / o ~ oppure hanno una / dentro.
+    command = re.sub(r"(?<!\S)(?:~(?=/|\s|$)|[\w.+-]+(?=/))?(?:/[\w.+-]*)*(?!\S)",
+                     lambda match: fix(match.group(0)) if match.group(0) else "", command)
+    # «cd nome»: anche un nome solo è una cartella.
+    alone = re.fullmatch(r"(cd\s+)([\w.+][\w.+-]*)", command.strip())
+    if alone:
+        command = alone.group(1) + fix(alone.group(2))
+    return command
 
 
 # --------------------------------------------------------------------------
@@ -953,24 +991,6 @@ class Panel(Gtk.Box):
         self.guide = self.make_list("")
         self.stack.add_titled(self.scrolled(self.guide), "shell", "Shell")
 
-        self.ai_list = self.make_list(
-            tr("Say in your own words what you want to do:\nthe AI suggests the command, you decide.\n\nYou need a key from a provider of your choice:\npress the gear below."))
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        page.pack_start(self.scrolled(self.ai_list), True, True, 0)
-        ask = Gtk.Box(spacing=4)
-        ask.set_margin_top(6)
-        ask.set_margin_bottom(10)
-        ask.set_margin_start(10)
-        ask.set_margin_end(6)
-        self.ai_entry = Gtk.Entry()
-        self.ai_entry.set_placeholder_text(tr("Ask the AI for a command…"))
-        self.ai_entry.connect("activate", self.on_ai_ask)
-        ask.pack_start(self.ai_entry, True, True, 0)
-        settings = icon_button("emblem-system-symbolic", tr("AI provider and key"))
-        settings.connect("clicked", lambda *_: self.app.open_ai_settings(window))
-        ask.pack_start(settings, False, False, 0)
-        page.pack_start(ask, False, False, 0)
-        self.stack.add_titled(page, "ai", "AI")
         self.guide_shown = False
         self.stack.connect("notify::visible-child-name", self.on_page)
 
@@ -1018,7 +1038,7 @@ class Panel(Gtk.Box):
         return not needle or needle in row.search_text
 
     def on_search(self, *_):
-        for box in (self.recent, self.favorites, self.guide, self.ai_list):
+        for box in (self.recent, self.favorites, self.guide):
             box.invalidate_filter()
 
     # ---- comparsa a cascata -------------------------------------------------
@@ -1111,54 +1131,9 @@ class Panel(Gtk.Box):
             for row in self.favorites.get_children():
                 if row.command == command:
                     row.vanish()
-        for row in self.recent.get_children() + self.ai_list.get_children():
+        for row in self.recent.get_children():
             if row.command == command:
                 row.update_star()
-
-    # ---- assistente AI ------------------------------------------------------
-
-    def on_ai_ask(self, *_):
-        question = self.ai_entry.get_text().strip()
-        if not question:
-            return
-        if not ai_ready(self.app.ai_config):
-            self.app.open_ai_settings(self.owner)
-            return
-        self.ai_entry.set_text("")
-        asked = QuestionRow(question)
-        self.ai_list.prepend(asked)
-        asked.appear(flash=True)
-        config = dict(self.app.ai_config)
-
-        def work():
-            try:
-                result = (True, ai_ask(config, question))
-            except AIError as error:
-                result = (False, str(error))
-            except Exception as error:   # niente deve far cadere la finestra
-                result = (False, tr("Unexpected error: {}").format(error))
-            GLib.idle_add(self.on_ai_answer, asked, *result)
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def on_ai_answer(self, asked, ok, text):
-        if asked.get_parent() is None:      # la finestra è stata chiusa nel frattempo
-            return False
-        if not ok:
-            asked.finish(text, error=True)
-            return False
-        suggestions = parse_suggestions(text)
-        if not suggestions:
-            asked.finish(text.strip()[:600] or tr("No answer."))
-            return False
-        asked.finish()
-        index = asked.get_index()
-        for offset, (command, why) in enumerate(suggestions):
-            row = CommandRow(self, command, "ai", why)
-            self.ai_list.insert(row, index + 1 + offset)
-            row.appear(delay=220 * offset + 1, flash=True)
-        return False
-
 
 # --------------------------------------------------------------------------
 # Una scheda: un terminale con dentro la shell
@@ -1179,6 +1154,9 @@ class Tab(Gtk.Overlay):
         self.sweep = None           # lo sfondo della riga dell'ultimo comando
         self.runline = None         # la linea che scorre mentre un comando lavora
         self.tile = None            # il riquadro che la contiene nella vista affiancata
+        self.ai_waiting = None      # la richiesta all'AI in corso, se c'è
+        self.ai_line = None         # la linea che scorre mentre l'AI pensa
+        self.toast_timer = 0
         self.get_style_context().add_class("scheda")
 
         term = self.term = Vte.Terminal()
@@ -1210,6 +1188,23 @@ class Tab(Gtk.Overlay):
         scroller.add(term)
         self.add(scroller)
         self.connect("get-child-position", self.on_child_position)
+
+        # Il biglietto in basso: quello che l'AI ha da dire, senza un'altra finestra.
+        self.toast = Gtk.Label()
+        self.toast.set_line_wrap(True)
+        self.toast.set_max_width_chars(70)
+        self.toast.set_justify(Gtk.Justification.CENTER)
+        self.toast.get_style_context().add_class("biglietto")
+        self.toast_revealer = Gtk.Revealer()
+        self.toast_revealer.set_transition_type(Gtk.RevealerTransitionType.CROSSFADE)
+        self.toast_revealer.set_transition_duration(450)
+        self.toast_revealer.set_halign(Gtk.Align.CENTER)
+        self.toast_revealer.set_valign(Gtk.Align.END)
+        self.toast_revealer.set_margin_bottom(18)
+        self.toast_revealer.add(self.toast)
+        self.add_overlay(self.toast_revealer)
+        self.set_overlay_pass_through(self.toast_revealer, True)
+        self.connect("destroy", lambda *_: self.hush())
 
         # L'etichetta della scheda: rotellina mentre gira un comando, nome, chiusura.
         self.header = Gtk.Box(spacing=6)
@@ -1299,6 +1294,44 @@ class Tab(Gtk.Overlay):
             self.spinner.start()
         else:
             self.spinner.stop()
+
+    # ---- l'AI sul prompt ---------------------------------------------------------
+
+    def say(self, text, error=False, seconds=7):
+        """Mostra un biglietto in basso; sparisce da solo (seconds=0: resta finché non lo si toglie)."""
+        if self.toast_timer:
+            GLib.source_remove(self.toast_timer)
+            self.toast_timer = 0
+        self.toast.set_text(text)
+        context = self.toast.get_style_context()
+        if error:
+            context.add_class("errore")
+        else:
+            context.remove_class("errore")
+        self.toast_revealer.set_reveal_child(True)
+        if seconds:
+            self.toast_timer = GLib.timeout_add(int(seconds * 1000), self.hush)
+
+    def hush(self):
+        if self.toast_timer:
+            GLib.source_remove(self.toast_timer)
+            self.toast_timer = 0
+        self.toast_revealer.set_reveal_child(False)
+        return False
+
+    def think(self, thinking):
+        """Accende o spegne la linea che scorre in alto mentre l'AI prepara il comando."""
+        if thinking:
+            self.say(tr("✦ The AI is writing the command…"), seconds=0)
+            self.ai_line = self.add_effect("runline", stop=None)
+            if self.ai_line is not None:
+                for box in self.ai_line["parts"]:
+                    box.get_style_context().add_class("pensa")
+            return
+        self.hush()
+        if self.alive(self.ai_line):
+            self.ai_line["stop"] = GLib.get_monotonic_time() / 1000
+        self.ai_line = None
 
     # ---- aspetto ---------------------------------------------------------------
 
@@ -1536,7 +1569,20 @@ class Window(Gtk.ApplicationWindow):
         self.panel_button.set_tooltip_text(tr("Command panel (F9)"))
         self.panel_button.set_focus_on_click(False)
         self.bar.pack_end(self.panel_button)
-        self.ai_badge = Gtk.Button(label="AI")
+        # L'AI sul prompt: accesa, quello che si scrive a parole diventa un comando.
+        self.ai_button = Gtk.ToggleButton(label="✦ AI")
+        self.ai_button.set_relief(Gtk.ReliefStyle.NONE)
+        self.ai_button.set_focus_on_click(False)
+        self.ai_button.get_style_context().add_class("assistente")
+        self.ai_button.set_tooltip_text(tr(
+            "AI on the prompt (F7): write what you want in plain words and press Enter, "
+            "the command is written for you. Right-click for the settings."))
+        self.ai_button.set_active(bool(app.state.get("ai")) and ai_ready(app.ai_config))
+        self.ai_button.connect("toggled", self.on_ai_toggled)
+        self.ai_button.connect("button-press-event", lambda _button, event:
+                               event.button == 3 and (app.open_ai_settings(self) or True))
+        self.bar.pack_end(self.ai_button)
+        self.ai_badge = Gtk.Button(label="⇄ AI")
         self.ai_badge.set_relief(Gtk.ReliefStyle.NONE)
         self.ai_badge.set_focus_on_click(False)
         self.ai_badge.get_style_context().add_class("collegata")
@@ -1916,6 +1962,7 @@ class Window(Gtk.ApplicationWindow):
         kind = message.get("t")
         event_id = str(message.get("id", ""))
         if kind == "start":
+            tab.hush()
             tab.set_busy(True)
             tab.command_started(str(message.get("cmd", "")))
             self.panel.command_started(tab, event_id, str(message.get("cmd", "")))
@@ -1929,6 +1976,113 @@ class Window(Gtk.ApplicationWindow):
             tab.command_finished(status)
             self.panel.command_finished(event_id, status, duration)
             self.get_application().control.command_finished(tab, status, duration)
+        elif kind == "ai":
+            self.ai_request(tab, str(message.get("line", "")))
+
+    # ---- l'AI sul prompt -----------------------------------------------------------
+    # Con il pulsante acceso, Invio non va dritto alla shell: la finestra le manda
+    # un tasto suo. La shell esegue la riga se è un comando; se sembra una richiesta
+    # scritta a parole la passa qui, l'AI la traduce e il comando torna sul prompt.
+
+    def on_ai_toggled(self, button):
+        app = self.get_application()
+        if button.get_active() and not ai_ready(app.ai_config):
+            app.open_ai_settings(self)
+            if not ai_ready(app.ai_config):
+                button.set_active(False)
+                return
+        active = button.get_active()
+        if app.state.get("ai", False) != active:
+            app.state["ai"] = active
+            save_state(app.state)
+        tab = self.current_tab()
+        if tab is not None:
+            if active:
+                tab.say(tr("✦ AI on: write what you want in plain words and press Enter. "
+                           "Ctrl+Enter runs the line exactly as written."), seconds=9)
+            else:
+                self.ai_cancel(tab)
+                tab.say(tr("AI off: Enter runs what you write. Ctrl+Enter asks the AI once."))
+        self.focus_terminal()
+
+    def on_enter(self, tab, ctrl):
+        """Invio nel terminale. Vero se il tasto è stato gestito qui."""
+        if tab is None:
+            return False
+        if tab.ai_waiting is not None:
+            return True                       # l'AI sta già rispondendo
+        app = self.get_application()
+        wanted = self.ai_button.get_active() != ctrl     # Ctrl+Invio fa il contrario del pulsante
+        if wanted and tab.child_pid and not tab.command_running():
+            if ai_ready(app.ai_config):
+                tab.hush()
+                tab.term.feed_child(b"\x1b[990~")
+                return True
+            tab.say(tr("The AI is not set up yet: right-click the ✦ AI button."), error=True)
+        if ctrl:
+            tab.term.feed_child(b"\r")
+            return True
+        return False
+
+    def ai_request(self, tab, line):
+        app = self.get_application()
+        line = line.strip()
+        if not line or tab.ai_waiting is not None or tab not in self.tabs():
+            return
+        ticket = tab.ai_waiting = object()
+        tab.think(True)
+        config = dict(app.ai_config)
+
+        def work():
+            try:
+                result = (True, ai_ask(config, line))
+            except AIError as error:
+                result = (False, str(error))
+            except Exception as error:   # niente deve far cadere la finestra
+                result = (False, tr("Unexpected error: {}").format(error))
+            GLib.idle_add(self.ai_answer, tab, ticket, line, *result)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def ai_cancel(self, tab):
+        if tab.ai_waiting is None:
+            return False
+        tab.ai_waiting = None
+        tab.think(False)
+        return True
+
+    def ai_answer(self, tab, ticket, line, ok, text):
+        if tab.ai_waiting is not ticket:      # annullata, o la scheda non c'è più
+            return False
+        tab.ai_waiting = None
+        tab.think(False)
+        if tab not in self.tabs() or not tab.child_pid or tab.command_running():
+            return False
+        if not ok:
+            tab.say(text, error=True, seconds=10)
+            return False
+        suggestions = parse_suggestions(text)
+        if not suggestions:
+            why = re.search(r"(?im)^\s*WHY:\s*(.+)$", text)
+            tab.say((why.group(1) if why else text).strip()[:400] or tr("No answer."),
+                    error=True, seconds=10)
+            return False
+        command, why = suggestions[0]
+        command = clean_input(command).replace("\n", " ").strip()[:4000]
+        if not command:
+            tab.say(why or tr("No answer."), error=True, seconds=10)
+            return False
+        same = command == line
+        if not same:
+            command = localize_command(command, tab.directory())
+        tab.term.feed_child(b"\x05\x15")      # fine riga, poi cancella tutto
+        tab.term.paste_text(command)
+        if same:
+            tab.term.feed_child(b"\r")        # era già un comando: si esegue com'è
+        else:
+            tab.term.feed_child(b"\x1b[991~")  # è la proposta dell'AI: Invio la esegue
+            tab.say("✦ " + (why or tr("Press Enter to run it.")), seconds=9)
+        return False
 
     # ---- permessi chiesti da un'AI collegata -----------------------------------------
 
@@ -2109,6 +2263,15 @@ class Window(Gtk.ApplicationWindow):
         if key == "F8":
             self.tile_button.set_active(not self.tile_button.get_active())
             return True
+        if key == "F7":
+            self.ai_button.set_active(not self.ai_button.get_active())
+            return True
+        if key in ("Return", "KP_Enter", "ISO_Enter") and not alt and not shift:
+            return self.on_enter(tab, ctrl)
+        if tab is not None and tab.ai_waiting is not None and (
+                key == "Escape" or (ctrl and key == "c")):
+            self.ai_cancel(tab)             # si è cambiato idea mentre l'AI pensava
+            return key == "Escape"
         if alt and not ctrl and key in "123456789" and len(key) == 1:
             tabs = self.tabs()
             if int(key) <= len(tabs):
@@ -2187,6 +2350,9 @@ class Window(Gtk.ApplicationWindow):
             item.connect("activate", action)
             menu.append(item)
         app = self.get_application()
+        ai_settings = Gtk.MenuItem(label=tr("AI settings…"))
+        ai_settings.connect("activate", lambda *_: app.open_ai_settings(self))
+        menu.append(ai_settings)
         animations = Gtk.CheckMenuItem(label=tr("Animations"))
         animations.set_active(app.state.get("animazioni", True))
         animations.connect("toggled", lambda item: app.set_effects(item.get_active()))
@@ -2728,7 +2894,7 @@ class App(Gtk.Application):
             if isinstance(window, Window):
                 badge = window.ai_badge
                 badge.set_visible(bool(links))
-                badge.set_label("AI ⚡" if auto else "AI")
+                badge.set_label("⇄ AI ⚡" if auto else "⇄ AI")
                 context = badge.get_style_context()
                 if auto:
                     context.add_class("automatica")
@@ -2822,7 +2988,7 @@ class App(Gtk.Application):
     def load_css(self, name):
         theme = THEMES.get(name, THEMES[DEFAULT_THEME])
         bg, fg, accent, panel = (theme[k] for k in ("bg", "fg", "accent", "panel"))
-        green, red, amber = (theme["palette"][i] for i in (2, 1, 3))
+        green, red, amber, violet = (theme["palette"][i] for i in (2, 1, 3, 5))
         css = f"""
         @keyframes dissolvenza {{
             from {{ opacity: 0; }}
@@ -2861,6 +3027,31 @@ class App(Gtk.Application):
         }}
         window.conchiglia vte-terminal {{
             padding: 4px 14px 12px 14px;
+        }}
+        headerbar.conchiglia button.assistente {{
+            color: alpha({fg}, 0.6);
+            font-weight: bold;
+            transition: color 300ms ease, background-color 300ms ease, box-shadow 300ms ease;
+        }}
+        headerbar.conchiglia button.assistente:checked {{
+            color: {violet};
+            background: alpha({violet}, 0.18);
+            box-shadow: inset 0 0 0 1px alpha({violet}, 0.55);
+        }}
+        .biglietto {{
+            color: {fg};
+            background-color: alpha({panel}, 0.96);
+            border: 1px solid alpha({violet}, 0.55);
+            border-radius: 10px;
+            padding: 8px 14px;
+        }}
+        .biglietto.errore {{
+            border-color: alpha({red}, 0.7);
+        }}
+        .linea.pensa {{ background-color: alpha({violet}, 0.35); }}
+        .bagliore.pensa {{
+            background-image: linear-gradient(to right, alpha({violet}, 0),
+                                              {violet}, alpha({violet}, 0));
         }}
         headerbar.conchiglia button.collegata {{
             color: {green};
@@ -3008,11 +3199,6 @@ class App(Gtk.Application):
             color: alpha({fg}, 0.5);
             font-size: smaller;
         }}
-        .pannello .domanda {{
-            font-style: italic;
-            color: alpha({fg}, 0.85);
-        }}
-        .pannello .errore {{ color: {red}; }}
         .pannello .idle {{ color: alpha({fg}, 0.35); }}
         .pannello .ok   {{ color: {green}; }}
         .pannello .bad  {{ color: {red}; }}

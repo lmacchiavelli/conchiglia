@@ -1,6 +1,6 @@
 # Conchiglia 🐚
 
-A small, friendly Unix shell with its own window: tabs, a side panel of commands, soft animations, an optional AI helper that works with **your own API key from any provider**, and an MCP server so an AI assistant can use the shell — with your consent for every command.
+A small, friendly Unix shell with its own window: tabs, a side panel of commands, soft animations, an optional AI that turns plain words into commands right on the prompt — with **your own API key from any provider** — and an MCP server so an AI assistant can use the shell — with your consent for every command.
 
 *Conchiglia* is Italian for "seashell".
 
@@ -35,12 +35,12 @@ Conchiglia is three Python files with no third-party Python packages:
 - A program of its own, with an icon and an entry in your applications menu.
 - **Tabs**: a new tab opens in the directory of the current one; a spinner on the tab shows a command is still running.
 - **Side by side**: one button (or F8) shows all your terminals at once, next to each other — up to three in a row, then a grid. With a single tab open it opens a second one for you. The window grows to make room when the screen allows, and goes back to its size afterwards. Double-click a terminal's title to return to tabs with that one in front.
-- **Command panel** on the side, with four pages:
+- **AI on the prompt**: switch on the ✦ AI button, write "go to the work folder on my desktop" and press Enter — the command appears on your prompt, ready to run. See [below](#ai-on-the-prompt--bring-your-own-key).
+- **Command panel** on the side, with three pages:
   - *Recent* — commands appear live as you run them, with a spinner, then ✔ or ✘, the exit status and the duration.
   - *Favourites* — star a command to keep it, or type one in.
   - *Shell* — the shell's own commands with a one-line explanation.
-  - *AI* — describe what you want in plain words and get commands back.
-- *Recent*, *Favourites*, *Shell* and *AI* are the names you see in English; with an Italian system they read *Recenti*, *Preferiti*, *Shell* and *AI*.
+- *Recent*, *Favourites* and *Shell* are the names you see in English; with an Italian system they read *Recenti*, *Preferiti* and *Shell*.
 - One click on a command **writes it on the prompt** so you can read or edit it first; ▶ runs it straight away.
 - Animations in the terminal itself: when you run a command, the background of the line you just typed fills from left to right — fast at first, then braking exponentially — in green, turning red if the command fails. The output and the next prompt fade in, and a thin light runs along the top while a command is working.
 - Animations around it: panel rows slide and fade in, new commands flash briefly, tabs cross-fade, the panel slides.
@@ -49,11 +49,23 @@ Conchiglia is three Python files with no third-party Python packages:
 
 **Languages:** English, and Italian when your system language is Italian. Set `CONCHIGLIA_LANG=en` or `CONCHIGLIA_LANG=it` to choose by hand.
 
-## The AI helper — bring your own key
+## AI on the prompt — bring your own key
 
-The *AI* page of the panel turns a request such as "find the ten largest files here" into up to three suggested commands, each with a one-line explanation. **Nothing is ever executed automatically**: a suggestion is only text until you click it.
+There is no separate chat box. With the **✦ AI** button in the title bar switched on (or F7), you write on the shell prompt as usual:
 
-Click the gear icon in the AI page to choose a provider and paste your key. Two API styles cover almost every provider:
+```
+❯ go to the work folder on my desktop        ⏎
+❯ cd ~/Desktop/Work                           ← written for you; press Enter to run it
+```
+
+- **A real command runs at once.** `ls -la`, `git status`, `cd /tmp` never go to the AI: the shell recognises them and runs them as always.
+- **Plain words are translated.** A line whose first word is not a command, or that reads like a sentence ("find the biggest files here"), is sent to the AI. The command replaces what you wrote, a short note at the bottom of the terminal says what it does, and **nothing runs until you press Enter**. You can edit the command first.
+- **Typos are fixed** the same way: `gti status` comes back as `git status`.
+- **Ctrl+Enter does the opposite of the button**: with the AI on it runs the line exactly as written; with the AI off it asks the AI just this once.
+- **Esc** cancels while the AI is thinking.
+- Folder names are corrected on your computer, not by the AI: it never sees your files, so it writes `lavori` and Conchiglia turns it into `Lavori` if that is what the folder is called, and gives your desktop and documents folders their real, localised names.
+
+Right-click the ✦ AI button (or the terminal → *AI settings…*) to choose a provider and paste your key. Two API styles cover almost every provider:
 
 | Provider | API style | Key environment variable |
 |---|---|---|
@@ -73,12 +85,13 @@ The address is editable, so any service that speaks the OpenAI chat-completions 
 ### Privacy and safety
 
 - **Your key stays on your computer.** It is stored in `~/.config/conchiglia/ai.json`, readable only by you (mode `0600`). If you leave the key field empty, the environment variable in the table is used instead and no key is written to disk.
-- **Only your question is sent**, together with a short fixed instruction. No history, no file names, no directory listing, no environment variables.
+- **Only the line you typed is sent**, together with a short fixed instruction. No history, no file names, no directory listing, no current directory, no environment variables.
+- While the ✦ AI button is on, any line that does not look like a command is sent when you press Enter — including a mistyped command. Do not type secrets on the prompt with the AI on, or use Ctrl+Enter to run a line without the AI.
 - Requests go straight from your computer to the provider you chose. There is no Conchiglia server and no telemetry.
 - A key is never sent over plain `http://` unless the address is on your own machine.
 - The key file lives outside this repository, so it cannot be committed by accident.
 
-AI suggestions can be wrong. Read a command before you run it.
+The AI can be wrong. Read the command before you press Enter.
 
 ## Let an AI assistant use the shell (MCP)
 
@@ -148,6 +161,8 @@ Type `help` in the shell for the built-in help.
 | Ctrl+Shift+T / Ctrl+Shift+W | New tab / close tab |
 | Ctrl+PageUp / Ctrl+PageDown | Previous / next tab (or terminal, when side by side) |
 | Alt+1 … Alt+9 | Go to tab or terminal 1–9 |
+| F7 | AI on the prompt on / off |
+| Ctrl+Enter | Run the line without the AI (AI on) / ask the AI once (AI off) |
 | F8 | Terminals side by side / back to tabs |
 | F9 | Show or hide the command panel |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste |
@@ -174,7 +189,7 @@ Type `help` in the shell for the built-in help.
 
 ## How the window and the shell talk
 
-The window starts each shell with two extra environment variables: the path of a private Unix socket and the number of the tab. When a command starts and ends, the shell sends one small JSON message to that socket (the command line, then its exit status and duration). That is how the panel and the tab spinners stay live. In an ordinary terminal those variables are absent and the shell sends nothing.
+The window starts each shell with two extra environment variables: the path of a private Unix socket and the number of the tab. When a command starts and ends, the shell sends one small JSON message to that socket (the command line, then its exit status and duration). That is how the panel and the tab spinners stay live. With the AI on, Enter reaches the shell as a private key: the shell runs the line if it is a command, or hands it to the window to be translated. In an ordinary terminal those variables are absent and the shell sends nothing.
 
 ## Limitations
 
@@ -183,7 +198,8 @@ The window starts each shell with two extra environment variables: the path of a
 - Linux only so far. The window needs GTK 3 and VTE.
 - Two languages so far, English and Italian. A new one is a dictionary next to the `IT` table at the top of each file. Code comments are still mostly in Italian.
 - The MCP server was tested with a scripted MCP client, not yet with every real one.
-- The AI helper was developed against a local mock of both API styles; if a provider behaves differently, please open an issue with the error text shown in the panel.
+- The AI helper was developed against a local mock of both API styles; if a provider behaves differently, please open an issue with the error text shown at the bottom of the terminal.
+- With the AI on, the shell guesses whether a line is a command or a sentence. The guess is simple (is the first word a command? does the rest read like a sentence?) and can be wrong either way; Ctrl+Enter overrides it.
 
 ## Contributing
 
