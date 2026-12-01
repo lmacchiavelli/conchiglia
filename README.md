@@ -23,6 +23,8 @@ Conchiglia is three Python files with no third-party Python packages:
 | `conchiglia_mcp.py` | An MCP server that connects an AI assistant to the open window. Standard library only. |
 
 > **Status:** early (0.3) and built for fun. It is a comfortable interactive shell, not a replacement for bash scripts — see [Limitations](#limitations).
+>
+> **How it was made:** Conchiglia was created entirely by an AI agent (Claude) under human supervision — see [How it was made](#how-it-was-made).
 
 ## Features
 
@@ -253,6 +255,12 @@ A hosted bash or zsh cannot write to a Unix socket, so it gets the path of a pri
 - The MCP server was tested with a scripted MCP client, not yet with every real one.
 - The AI helper was developed against a local mock of both API styles; if a provider behaves differently, please open an issue with the error text shown at the bottom of the terminal.
 - With the AI on, the shell guesses whether a line is a command or a sentence. The guess is simple (is the first word a command? does the rest read like a sentence?) and can be wrong either way; Ctrl+Enter overrides it.
+
+## How it was made
+
+Conchiglia was created entirely by an AI agent ([Claude](https://claude.com/claude-code), by Anthropic) under the supervision of the repository's owner. The owner decided what it should do, tried each version and asked for changes and fixes; the agent wrote all of the code, the tests it ran along the way, this README and the demo recording. The commits say so too: each carries a `Co-Authored-By: Claude` line.
+
+What that means for you: the code is all here, in three files meant to be read, and it has been tried mostly in test windows with simulated input rather than by many people over a long time. If you find something wrong, an issue is the most useful thing you can send.
 
 ## Contributing
 
