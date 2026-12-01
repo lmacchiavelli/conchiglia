@@ -34,6 +34,7 @@ Conchiglia is three Python files with no third-party Python packages:
 
 - A program of its own, with an icon and an entry in your applications menu.
 - **Tabs**: a new tab opens in the directory of the current one; a spinner on the tab shows a command is still running.
+- **Side by side**: one button (or F8) shows all your terminals at once, next to each other — up to three in a row, then a grid. With a single tab open it opens a second one for you. The window grows to make room when the screen allows, and goes back to its size afterwards. Double-click a terminal's title to return to tabs with that one in front.
 - **Command panel** on the side, with four pages:
   - *Recent* — commands appear live as you run them, with a spinner, then ✔ or ✘, the exit status and the duration.
   - *Favourites* — star a command to keep it, or type one in.
@@ -145,8 +146,9 @@ Type `help` in the shell for the built-in help.
 | Keys | Action |
 |---|---|
 | Ctrl+Shift+T / Ctrl+Shift+W | New tab / close tab |
-| Ctrl+PageUp / Ctrl+PageDown | Previous / next tab |
-| Alt+1 … Alt+9 | Go to tab 1–9 |
+| Ctrl+PageUp / Ctrl+PageDown | Previous / next tab (or terminal, when side by side) |
+| Alt+1 … Alt+9 | Go to tab or terminal 1–9 |
+| F8 | Terminals side by side / back to tabs |
 | F9 | Show or hide the command panel |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste |
 | Ctrl + / Ctrl − / Ctrl 0 | Bigger / smaller / normal text |

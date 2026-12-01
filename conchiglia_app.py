@@ -199,6 +199,12 @@ IT = {
         "Nuova scheda (Ctrl+Maiusc+T)",
     "Command panel (F9)":
         "Pannello dei comandi (F9)",
+    "Side by side: all the terminals at once (F8)":
+        "Affiancati: tutti i terminali insieme (F8)",
+    "Side by side":
+        "Affianca i terminali",
+    "Back to tabs":
+        "Torna alle schede",
     "A command is still running in this tab":
         "In questa scheda c'è un comando ancora in esecuzione",
     "Closing the tab will stop it.":
@@ -1172,6 +1178,7 @@ class Tab(Gtk.Overlay):
         self.ticking = 0
         self.sweep = None           # lo sfondo della riga dell'ultimo comando
         self.runline = None         # la linea che scorre mentre un comando lavora
+        self.tile = None            # il riquadro che la contiene nella vista affiancata
         self.get_style_context().add_class("scheda")
 
         term = self.term = Vte.Terminal()
@@ -1195,6 +1202,7 @@ class Tab(Gtk.Overlay):
         term.connect("child-exited", self.on_child_exited)
         term.connect("key-press-event", window.on_key)
         term.connect("button-press-event", window.on_button)
+        term.connect("focus-in-event", lambda *_: window.tab_focused(self))
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroller.set_propagate_natural_width(True)
@@ -1501,12 +1509,26 @@ class Window(Gtk.ApplicationWindow):
         super().__init__(application=app, title=TITLE)
         self.get_style_context().add_class("conchiglia")
         self.panel_widened = 0     # di quanti punti il pannello ha allargato la finestra
+        # La vista affiancata: tutte le schede insieme, una accanto all'altra.
+        self.side_by_side = False
+        self.tiled = []            # le schede affiancate, nell'ordine in cui si vedono
+        self.active = None         # quella che ha la tastiera
+        self.moving = False        # vero mentre le schede passano da una vista all'altra
+        self.tile_unit = (0, 0)    # quanto era grande il terminale prima di affiancare
+        self.tile_base = None      # (larghezza, altezza, pannello) della finestra prima di affiancare
 
         self.bar = Gtk.HeaderBar(show_close_button=True, title=TITLE)
         self.bar.get_style_context().add_class("conchiglia")
         new_tab = icon_button("tab-new-symbolic", tr("New tab (Ctrl+Shift+T)"))
         new_tab.connect("clicked", lambda *_: self.new_tab())
         self.bar.pack_start(new_tab)
+        self.tile_button = Gtk.ToggleButton()
+        self.tile_button.set_image(Gtk.Image.new_from_icon_name(
+            "view-dual-symbolic", Gtk.IconSize.BUTTON))
+        self.tile_button.set_relief(Gtk.ReliefStyle.NONE)
+        self.tile_button.set_tooltip_text(tr("Side by side: all the terminals at once (F8)"))
+        self.tile_button.set_focus_on_click(False)
+        self.bar.pack_start(self.tile_button)
         self.panel_button = Gtk.ToggleButton()
         self.panel_button.set_image(Gtk.Image.new_from_icon_name(
             "view-list-symbolic", Gtk.IconSize.BUTTON))
@@ -1580,6 +1602,15 @@ class Window(Gtk.ApplicationWindow):
         self.notebook.connect("page-removed", self.on_page_count)
         self.notebook.connect("page-added", self.on_page_count)
 
+        self.tiles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        self.tiles.set_homogeneous(True)
+        self.tiles.get_style_context().add_class("affiancati")
+        self.views = Gtk.Stack()
+        self.views.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.views.set_transition_duration(360)
+        self.views.add_named(self.notebook, "schede")
+        self.views.add_named(self.tiles, "affiancati")
+
         self.panel = Panel(self)
         self.panel_revealer = Gtk.Revealer()
         self.panel_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_LEFT)
@@ -1588,13 +1619,14 @@ class Window(Gtk.ApplicationWindow):
 
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         left.pack_start(self.ask_revealer, False, False, 0)
-        left.pack_start(self.notebook, True, True, 0)
+        left.pack_start(self.views, True, True, 0)
         body = Gtk.Box()
         body.pack_start(left, True, True, 0)
         body.pack_start(self.panel_revealer, False, False, 0)
         self.add(body)
 
         self.panel_button.connect("toggled", self.on_panel_toggled)
+        self.tile_button.connect("toggled", self.on_tile_toggled)
         self.connect("delete-event", self.on_delete)
         self.new_tab(directory or os.path.expanduser("~"))
         if app.state.get("pannello", True):
@@ -1604,12 +1636,24 @@ class Window(Gtk.ApplicationWindow):
     # ---- schede --------------------------------------------------------------
 
     def tabs(self):
+        if self.side_by_side:
+            return list(self.tiled)
         return [self.notebook.get_nth_page(i)
                 for i in range(self.notebook.get_n_pages())]
 
     def current_tab(self):
+        if self.side_by_side:
+            if self.active in self.tiled:
+                return self.active
+            return self.tiled[0] if self.tiled else None
         index = self.notebook.get_current_page()
         return self.notebook.get_nth_page(index) if index >= 0 else None
+
+    def add_page(self, tab):
+        index = self.notebook.append_page(tab, tab.header)
+        self.notebook.set_tab_reorderable(tab, True)
+        self.notebook.child_set_property(tab, "tab-expand", True)
+        return index
 
     def new_tab(self, directory=None):
         app = self.get_application()
@@ -1619,10 +1663,15 @@ class Window(Gtk.ApplicationWindow):
         tab = Tab(self, app.register_tab(), directory)
         app.tabs[tab.tab_id] = tab
         tab.show_all()
-        index = self.notebook.append_page(tab, tab.header)
-        self.notebook.set_tab_reorderable(tab, True)
-        self.notebook.child_set_property(tab, "tab-expand", True)
-        self.notebook.set_current_page(index)
+        if self.side_by_side:
+            self.make_tile(tab)
+            where = self.tiled.index(current) + 1 if current in self.tiled else len(self.tiled)
+            self.tiled.insert(where, tab)
+            self.active = tab
+            self.lay_out_tiles()
+            play_class(tab, "appare", 450)
+        else:
+            self.notebook.set_current_page(self.add_page(tab))
         tab.term.grab_focus()
         return tab
 
@@ -1636,15 +1685,33 @@ class Window(Gtk.ApplicationWindow):
         self.get_application().tabs.pop(tab.tab_id, None)
         self.get_application().control.tab_closed(tab)
         self.panel.tab_closed(tab)
-        self.notebook.remove_page(self.notebook.page_num(tab))
+        if self.side_by_side:
+            index = self.tiled.index(tab)
+            self.tiled.remove(tab)
+            if self.active is tab:
+                self.active = self.tiled[min(index, len(self.tiled) - 1)] if self.tiled else None
+            row = tab.tile.get_parent()
+            if row is not None:
+                row.remove(tab.tile)
+            tab.tile.destroy()
+            tab.tile = None
+            if len(self.tiled) == 1:
+                self.tile_button.set_active(False)   # ne resta una: si torna alle schede
+            elif self.tiled:
+                self.lay_out_tiles()
+                self.focus_terminal()
+        else:
+            self.notebook.remove_page(self.notebook.page_num(tab))
         tab.destroy()
-        if self.notebook.get_n_pages() == 0:
+        if not self.tabs():
             self.destroy()
 
     def on_page_count(self, *_):
         self.notebook.set_show_tabs(self.notebook.get_n_pages() > 1)
 
     def on_switch_page(self, notebook, tab, index):
+        if self.moving:
+            return
         self.set_window_title(tab.title)
         # La scheda che arriva compare in dissolvenza.
         play_class(tab, "appare", 450)
@@ -1658,11 +1725,154 @@ class Window(Gtk.ApplicationWindow):
         self.bar.set_title(title)
         self.set_title(title)
 
+    def select_tab(self, tab):
+        if self.side_by_side:
+            tab.term.grab_focus()
+        else:
+            self.notebook.set_current_page(self.notebook.page_num(tab))
+
     def step_tab(self, step):
-        count = self.notebook.get_n_pages()
-        if count > 1:
-            self.notebook.set_current_page(
-                (self.notebook.get_current_page() + step) % count)
+        tabs = self.tabs()
+        current = self.current_tab()
+        if len(tabs) > 1 and current in tabs:
+            self.select_tab(tabs[(tabs.index(current) + step) % len(tabs)])
+
+    # ---- terminali affiancati ---------------------------------------------------
+    # Le stesse schede, tutte insieme: ognuna in un riquadro con la sua testata.
+    # Fino a tre stanno in una riga, poi vanno a capo in una griglia.
+
+    def make_tile(self, tab):
+        tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        tile.get_style_context().add_class("riquadro")
+        strip = Gtk.EventBox()
+        strip.get_style_context().add_class("testata")
+        strip.add(tab.header)
+        strip.connect("button-press-event", self.on_tile_title, tab)
+        tile.pack_start(strip, False, False, 0)
+        tile.pack_start(tab, True, True, 0)
+        tile.show_all()
+        tab.tile = tile
+        return tile
+
+    @staticmethod
+    def tile_columns(count):
+        return count if count <= 3 else math.ceil(math.sqrt(count))
+
+    def lay_out_tiles(self):
+        for row in self.tiles.get_children():
+            for tile in row.get_children():
+                row.remove(tile)
+            row.destroy()
+        columns = self.tile_columns(len(self.tiled))
+        for start in range(0, len(self.tiled), columns):
+            row = Gtk.Box(spacing=1)
+            row.set_homogeneous(True)
+            for tab in self.tiled[start:start + columns]:
+                row.pack_start(tab.tile, True, True, 0)
+            self.tiles.pack_start(row, True, True, 0)
+            row.show()
+        self.mark_active()
+        self.fit_window_to_tiles()
+
+    def mark_active(self):
+        for tab in self.tiled:
+            context = tab.tile.get_style_context()
+            if tab is self.active:
+                context.add_class("attivo")
+            else:
+                context.remove_class("attivo")
+        if self.active is not None:
+            self.set_window_title(self.active.title)
+
+    def tab_focused(self, tab):
+        if self.side_by_side and not self.moving and tab in self.tiled and tab is not self.active:
+            self.active = tab
+            self.mark_active()
+        return False
+
+    def on_tile_title(self, _strip, event, tab):
+        """Un clic sulla testata sceglie quel terminale, due lo riportano a tutta finestra."""
+        if event.button != 1:
+            return False
+        tab.term.grab_focus()
+        if event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
+            self.active = tab
+            self.tile_button.set_active(False)
+        return True
+
+    def size_without_tiles(self):
+        """Quanto sarebbe grande la finestra con una scheda sola (il pannello può essere cambiato)."""
+        width, height, panel = self.tile_base
+        return width + self.panel_widened - panel, height
+
+    def fit_window_to_tiles(self):
+        """Allarga la finestra perché ogni terminale resti comodo, finché c'è schermo."""
+        surface = self.get_window()
+        if surface is None or self.tile_base is None or not self.free_size():
+            return
+        count = len(self.tiled)
+        columns = self.tile_columns(count) if count else 1
+        rows = math.ceil(count / columns) if count else 1
+        width, height = self.size_without_tiles()
+        area = surface.get_display().get_monitor_at_window(surface).get_workarea()
+        width += min(self.tile_unit[0] * (columns - 1), max(0, area.width - 48 - width))
+        height += min(self.tile_unit[1] * (rows - 1), max(0, area.height - 48 - height))
+        self.resize(width, height)
+
+    def on_tile_toggled(self, button):
+        if button.get_active() == self.side_by_side:
+            return
+        if button.get_active():
+            self.tile_all()
+        else:
+            self.untile()
+
+    def tile_all(self):
+        self.tile_unit = (self.views.get_allocated_width(), self.views.get_allocated_height())
+        self.tile_base = (*self.get_size(), self.panel_widened) if self.free_size() else None
+        if self.notebook.get_n_pages() == 1:
+            self.new_tab()      # con una scheda sola non c'è niente da affiancare: ne apre un'altra
+        current = self.current_tab()
+        tabs = self.tabs()
+        self.moving = True
+        for tab in tabs:
+            self.notebook.remove_page(self.notebook.page_num(tab))
+            self.make_tile(tab)
+        self.side_by_side = True
+        self.tiled = tabs
+        self.active = current
+        self.lay_out_tiles()
+        self.moving = False
+        self.views.set_visible_child_name("affiancati")
+        self.focus_terminal()
+
+    def untile(self):
+        current = self.current_tab()
+        tabs = list(self.tiled)
+        self.moving = True
+        for row in self.tiles.get_children():
+            for tile in row.get_children():
+                row.remove(tile)
+            row.destroy()
+        for tab in tabs:
+            tab.header.get_parent().remove(tab.header)
+            tab.tile.remove(tab)
+            tab.tile.destroy()
+            tab.tile = None
+            self.add_page(tab)
+        self.side_by_side = False
+        self.tiled = []
+        self.active = None
+        if current is not None:
+            self.notebook.set_current_page(self.notebook.page_num(current))
+        self.moving = False
+        self.views.set_visible_child_name("schede")
+        if self.tile_base is not None and self.free_size():
+            self.resize(*self.size_without_tiles())
+        self.tile_base = None
+        if current is not None:
+            self.set_window_title(current.title)
+        self.focus_terminal()
 
     def focus_terminal(self):
         tab = self.current_tab()
@@ -1886,7 +2096,7 @@ class Window(Gtk.ApplicationWindow):
         shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
         alt = bool(event.state & Gdk.ModifierType.MOD1_MASK)
         key = Gdk.keyval_name(Gdk.keyval_to_lower(event.keyval)) or ""
-        tab = self.current_tab()
+        tab = next((t for t in self.tabs() if t.term is term), None) or self.current_tab()
         if key == "F11":
             if self.get_window().get_state() & Gdk.WindowState.FULLSCREEN:
                 self.unfullscreen()
@@ -1896,9 +2106,13 @@ class Window(Gtk.ApplicationWindow):
         if key == "F9":
             self.panel_button.set_active(not self.panel_button.get_active())
             return True
+        if key == "F8":
+            self.tile_button.set_active(not self.tile_button.get_active())
+            return True
         if alt and not ctrl and key in "123456789" and len(key) == 1:
-            if int(key) <= self.notebook.get_n_pages():
-                self.notebook.set_current_page(int(key) - 1)
+            tabs = self.tabs()
+            if int(key) <= len(tabs):
+                self.select_tab(tabs[int(key) - 1])
             return True
         if not ctrl:
             return False
@@ -1957,6 +2171,8 @@ class Window(Gtk.ApplicationWindow):
             (tr("New tab"), True, lambda *_: self.new_tab()),
             (tr("New window"), True,
              lambda *_: self.get_application().new_window()),
+            (tr("Back to tabs") if self.side_by_side else tr("Side by side"), True,
+             lambda *_: self.tile_button.set_active(not self.side_by_side)),
             None,
             (tr("Hide commands") if panel_shown else tr("Show commands"), True,
              lambda *_: self.panel_button.set_active(not panel_shown)),
@@ -2694,6 +2910,32 @@ class App(Gtk.Application):
         }}
         .scheda.appare {{
             animation: dissolvenza 450ms ease-out;
+        }}
+
+        .affiancati {{
+            background-color: alpha({fg}, 0.12);
+        }}
+        .riquadro {{
+            background-color: {bg};
+        }}
+        .riquadro .testata {{
+            color: alpha({fg}, 0.55);
+            background-color: alpha({fg}, 0.04);
+            padding: 2px 6px 2px 12px;
+            min-height: 26px;
+            box-shadow: inset 0 2px alpha({accent}, 0);
+            transition: background-color 300ms ease, color 300ms ease, box-shadow 300ms ease;
+        }}
+        .riquadro.attivo .testata {{
+            color: {accent};
+            background-color: alpha({accent}, 0.14);
+            box-shadow: inset 0 2px {accent};
+        }}
+        .riquadro .testata button {{
+            min-height: 20px;
+            min-width: 20px;
+            padding: 0;
+            color: alpha({fg}, 0.6);
         }}
 
         notebook.schede, notebook.schede > stack {{
