@@ -58,7 +58,11 @@ jobs:
           cat > /tmp/try.sh <<'T'
           ~/.local/bin/conchiglia-app & app=$!
           sleep 6
-          xdotool type --delay 40 'echo uno > /tmp/uno.txt'; xdotool key Return; sleep 2
+          for _ in 1 2 3; do            # the simulated keyboard sometimes loses a key
+            xdotool type --delay 80 'echo uno > /tmp/uno.txt'; xdotool key Return; sleep 3
+            grep -q uno /tmp/uno.txt && break
+            xdotool key ctrl+c; sleep 1
+          done
           kill -0 $app && grep -q uno /tmp/uno.txt; status=$?
           kill $app
           exit $status
