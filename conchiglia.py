@@ -1159,13 +1159,15 @@ class Editor:
         new[3] &= ~(termios.ICANON | termios.ECHO | termios.ISIG | termios.IEXTEN)
         new[6][termios.VMIN] = 1
         new[6][termios.VTIME] = 0
-        termios.tcsetattr(self.fd, termios.TCSADRAIN, new)
+        # Su macOS aspettare che l'output sia letto (TCSADRAIN) può non finire mai.
+        when = termios.TCSANOW if sys.platform == "darwin" else termios.TCSADRAIN
+        termios.tcsetattr(self.fd, when, new)
         self._write("\x1b[?2004h")
         try:
             return self._loop()
         finally:
             self._write("\x1b[?2004l\x1b[?25h")
-            termios.tcsetattr(self.fd, termios.TCSADRAIN, old)
+            termios.tcsetattr(self.fd, when, old)
 
     def _loop(self):
         sh = self.sh
@@ -2007,7 +2009,7 @@ class Shell:
             if jc:
                 try:
                     os.tcsetpgrp(self.tty, self.pgid)
-                    termios.tcsetattr(self.tty, termios.TCSADRAIN, self.tmodes)
+                    termios.tcsetattr(self.tty, termios.TCSANOW if sys.platform == "darwin" else termios.TCSADRAIN, self.tmodes)
                 except (OSError, termios.error):
                     pass
         if stopped:

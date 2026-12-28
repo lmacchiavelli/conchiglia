@@ -242,6 +242,7 @@ What is different from Linux:
 - *Frosted glass* does not use your wallpaper: it is a blend of the theme's colours.
 - The bash that comes with macOS (3.2) is too old to be hosted; zsh works, and so does a newer bash such as Homebrew's.
 - For an MCP client that needs a full path, the server is `~/.local/bin/conchiglia-mcp`.
+- If the AI does not connect, `~/Applications/Conchiglia.app/Contents/MacOS/Conchiglia --check` tells whether the secure connection to the providers works.
 - The AI is told that it is writing for macOS, so it uses the options of the macOS tools.
 
 ### Shell built-ins

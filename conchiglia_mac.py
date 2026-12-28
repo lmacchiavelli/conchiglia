@@ -4,6 +4,7 @@
     Conchiglia                 the window
     Conchiglia --shell [...]   the shell (what a new tab runs)
     Conchiglia --mcp           the MCP server
+    Conchiglia --check         tries a secure connection, as the AI on the prompt does
 
 Standard library only; the window (GTK) is imported only when it is needed.
 """
@@ -191,6 +192,35 @@ def set_modules():
         os.environ["GDK_PIXBUF_MODULE_FILE"] = path
 
 
+def https_context():
+    """The authorities to trust on secure connections: the ones macOS keeps in a file.
+
+    The Python inside the app would look for them where it was built.
+    """
+    import ssl
+    system = "/etc/ssl/cert.pem"
+    context = ssl.create_default_context()
+    if os.path.isfile(system):
+        context.load_verify_locations(cafile=system)
+    return context
+
+
+def check():
+    import urllib.error
+    import urllib.request
+    failed = 0
+    for address in ("https://api.anthropic.com/v1/models", "https://api.openai.com/v1/models"):
+        try:
+            with urllib.request.urlopen(address, timeout=20, context=https_context()) as answer:
+                result = f"ok ({answer.status})"
+        except urllib.error.HTTPError as error:     # it answered: without a key it refuses, and that is fine
+            result = f"ok ({error.code})"
+        except OSError as error:
+            result, failed = f"FAILED: {error}", 1
+        print(address, result)
+    return failed
+
+
 def main():
     arguments = sys.argv[1:]
     if arguments[:1] == ["--shell"]:
@@ -202,6 +232,8 @@ def main():
     if arguments[:1] == ["--mcp"]:
         import conchiglia_mcp
         return conchiglia_mcp.main()
+    if arguments[:1] == ["--check"]:
+        return check()
     set_locale()
     set_environment()
     set_modules()

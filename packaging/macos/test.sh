@@ -15,6 +15,8 @@ shot() { screencapture -x "$shots/$1.png"; }
 check "the shell runs a command" '[ "$("$bin" --shell -c "echo ciao | tr a-z A-Z")" = CIAO ]'
 check "the MCP server answers" 'echo "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}" | "$bin" --mcp | grep -q serverInfo'
 
+check "secure connections work" '"$bin" --check'
+
 rm -f /tmp/conchiglia-*.txt
 env -i HOME="$HOME" USER="$USER" SHELL=/bin/zsh PATH=/usr/bin:/bin:/usr/sbin:/sbin \
     open --stdout "$shots/output.txt" --stderr "$shots/errors.txt" "$app"
@@ -28,7 +30,13 @@ if [ $failed = 1 ]; then
 fi
 osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $(pgrep -f 'Conchiglia.app/Contents/MacOS/Conchiglia$' | head -1)) to true"
 sleep 2
+# Nobody has touched a key yet: the shell must be waiting for one, with its prompt already read.
+# (The title of the window comes from the shell, together with the prompt.)
+title() { osascript -e 'tell application "System Events" to get name of window 1 of (first process whose name is "Conchiglia")'; }
+idle() { title | tee /dev/stderr | grep -q "· conchiglia" && ! sample "$(pgrep -n -f -- "Conchiglia --shell")" 1 2>/dev/null | grep -q tcsetattr; }
+sleep 3
 shot 1-start
+check "the prompt appears by itself" idle
 type_line "echo uno > /tmp/conchiglia-1.txt"
 check "typing a command runs it" 'grep -q uno /tmp/conchiglia-1.txt'
 type_line "env > /tmp/conchiglia-env.txt"
@@ -49,6 +57,9 @@ keys 'key code 5 using option down' 0.5        # Option+G: © on a US keyboard
 type_line " > /tmp/conchiglia-4.txt"
 check "Option writes its characters" 'grep -q "a©" /tmp/conchiglia-4.txt'
 type_line "ls /"
+type_line "sleep 4 && echo da solo" 7
+shot 1b-alone
+check "output appears by itself after a while" idle
 type_line "sleep 30" 1
 keys 'keystroke "c" using control down' 2
 type_line "echo dopo > /tmp/conchiglia-5.txt"
@@ -73,5 +84,15 @@ osascript -e "tell application \"System Events\" to get name of every menu bar i
 keys 'keystroke "q" using command down' 4
 shot 5-end
 check "Cmd+Q closes it" '! pgrep -f "Conchiglia.app/Contents/MacOS/Conchiglia$" >/dev/null'
+
+mkdir -p ~/.config/conchiglia
+echo '{"shell": "zsh"}' > ~/.config/conchiglia/finestra.json
+open "$app"
+sleep 9
+shot 6-zsh
+type_line "echo \$ZSH_VERSION > /tmp/conchiglia-7.txt" 3
+check "the window hosts zsh" 'grep -q "^5" /tmp/conchiglia-7.txt'
+shot 7-zsh
+keys 'keystroke "q" using command down' 3
 tail -40 "$shots/errors.txt"
 exit $failed
