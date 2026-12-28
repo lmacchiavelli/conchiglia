@@ -25,6 +25,10 @@ import urllib.request
 
 import gi
 
+MAC = sys.platform == "darwin"
+if MAC:
+    import conchiglia_mac as mac
+
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("Vte", "2.91")
@@ -49,6 +53,12 @@ LANG = detect_language()
 
 # English text -> Italian text. A missing entry simply stays in English.
 IT = {
+    "View":
+        "Vista",
+    "Commands":
+        "Comandi",
+    "Folder tree":
+        "Albero delle cartelle",
     "An AI program wants to connect":
         "Un programma AI vuole collegarsi",
     "{} will be able to read your tabs and write on the prompt. Every command it wants to run will ask you first.":
@@ -404,11 +414,13 @@ IT = {
 
 def tr(text):
     """The text in the user's language."""
-    return IT.get(text, text) if LANG == "it" else text
+    text = IT.get(text, text) if LANG == "it" else text
+    return mac.shortcuts(text) if MAC else text
 
 
 APP_ID = "io.github.lmacchiavelli.Conchiglia"
 TITLE = "Conchiglia"
+MONOSPACE = "Menlo, monospace" if MAC else "monospace"
 DEFAULT_THEME = "mare"
 PANEL_WIDTH = 310
 TREE_WIDTH = 250
@@ -487,6 +499,22 @@ def data_dir():
     return os.path.join(base, "conchiglia")
 
 
+def runtime_dir():
+    """La cartella dei canali con le shell e con le AI (la stessa che cerca conchiglia_mcp.py)."""
+    base = os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache")
+    return os.path.join(base, "conchiglia")
+
+
+def process_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
 def theme_file():
     return os.path.join(config_dir(), "tema")
 
@@ -560,6 +588,8 @@ def save_state(state):
 
 def find_shell():
     """Il comando che avvia la shell: la copia accanto a questo file, o quella installata."""
+    if MAC and mac.FROZEN:                  # dentro Conchiglia.app la shell è lo stesso programma
+        return [sys.executable, "--shell"]
     here = os.path.dirname(os.path.realpath(__file__))
     beside = os.path.join(here, "conchiglia")
     if os.path.isfile(beside) and os.access(beside, os.X_OK):
@@ -779,7 +809,24 @@ def discard(path):
 def hosted_shells():
     """Le shell tra cui scegliere: quella di Conchiglia, più quelle installate che la finestra sa seguire."""
     return [(kind, name) for kind, name in HOSTED_SHELLS
-            if kind == "conchiglia" or shutil.which(kind)]
+            if kind == "conchiglia" or (shutil.which(kind) and (kind != "bash" or bash_is_recent()))]
+
+
+BASH_VERSIONS = {}
+
+
+def bash_is_recent():
+    """Gli agganci vogliono PS0, che c'è da bash 4.4: quella di macOS è ferma alla 3.2."""
+    program = shutil.which("bash")
+    if not MAC or not program:
+        return bool(program)
+    if program not in BASH_VERSIONS:
+        text = mac.output_of([program, "-c", 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'])
+        try:
+            BASH_VERSIONS[program] = tuple(int(part) for part in text.split()) >= (4, 4)
+        except ValueError:
+            BASH_VERSIONS[program] = False
+    return BASH_VERSIONS[program]
 
 
 # Anche con «non chiedere più», per questi comandi si chiede sempre. È una rete
@@ -823,6 +870,15 @@ def clean_input(text):
                    or (ord(ch) >= 32 and ord(ch) != 127 and not 128 <= ord(ch) < 160))
 
 
+def command_key(state):
+    """Vero se è premuto il tasto Comando (⌘) di un Mac."""
+    return MAC and bool(state & (Gdk.ModifierType.MOD2_MASK | Gdk.ModifierType.META_MASK))
+
+
+# Su un Mac molti tasti F sono del sistema: gli stessi pulsanti hanno anche una lettera con ⌘.
+MAC_KEYS = {"b": "F6", "i": "F7", "d": "F8", "p": "F9", "e": "F4"}
+
+
 def rgba(text):
     color = Gdk.RGBA()
     color.parse(text)
@@ -830,6 +886,8 @@ def rgba(text):
 
 
 def terminal_font():
+    if MAC:
+        return Pango.FontDescription.from_string("Menlo 13")
     try:
         name = Gio.Settings.new("org.gnome.desktop.interface").get_string(
             "monospace-font-name")
@@ -904,7 +962,7 @@ PROVIDERS = (
 ANTHROPIC_VERSION = "2026-10-21"
 
 AI_SYSTEM = """You turn what the user typed on the prompt of "Conchiglia", an interactive shell on
-Linux, into the command they meant.
+SYSTEM_NAME, into the command they meant.
 
 Reply with exactly two lines and nothing else (no introduction, no code fences):
 CMD: <one single-line command>
@@ -931,6 +989,8 @@ use external tools such as find, xargs or awk instead.
 The command is written on the user's prompt and they decide whether to run it. Do not write
 commands that delete or overwrite data unless the request asks for exactly that, do not add sudo
 unless it is needed, and when a command changes or removes something, say so plainly in WHY."""
+AI_SYSTEM = AI_SYSTEM.replace("SYSTEM_NAME", "Linux" if not MAC else
+                              "macOS (use the BSD options of the macOS tools, not the GNU ones)")
 
 
 class AIError(Exception):
@@ -1294,7 +1354,7 @@ EDITORS = (
     ("gnome-text-editor", tr("Text Editor")), ("gedit", "gedit"), ("code", "Visual Studio Code"),
     ("codium", "VSCodium"), ("cursor", "Cursor"), ("zed", "Zed"), ("subl", "Sublime Text"),
     ("kate", "Kate"), ("mousepad", "Mousepad"), ("xed", "Xed"), ("pluma", "Pluma"),
-    ("nano", "nano"), ("micro", "micro"), ("vim", "Vim"), ("nvim", "Neovim"), ("hx", "Helix"),
+    ("bbedit", "BBEdit"), ("nano", "nano"), ("micro", "micro"), ("vim", "Vim"), ("nvim", "Neovim"), ("hx", "Helix"),
 )
 
 
@@ -1444,6 +1504,8 @@ def prompt_path(path, base=None):
 
 def open_path(window, path, time=0):
     """Apre un file o una cartella con il programma che il sistema usa di solito."""
+    if MAC:
+        return mac.open_with_system(path)
     try:
         Gtk.show_uri_on_window(window, GLib.filename_to_uri(path, None), time or Gdk.CURRENT_TIME)
         return True
@@ -1776,6 +1838,17 @@ class Document(Gtk.ScrolledWindow):
         alt = bool(event.state & Gdk.ModifierType.MOD1_MASK)
         key = Gdk.keyval_name(Gdk.keyval_to_lower(event.keyval)) or ""
         area = self.area
+        if command_key(event.state):
+            if key in MAC_KEYS or key in ("comma", "q", "t", "n") or (ctrl and key == "f"):
+                return area.owner.on_key(None, event)
+            signal = {"c": "copy-clipboard", "x": "cut-clipboard", "v": "paste-clipboard"}.get(key)
+            if signal:
+                view.emit(signal)
+                return True
+            if key == "a":
+                self.buffer.select_range(self.buffer.get_start_iter(), self.buffer.get_end_iter())
+                return True
+            ctrl = True                 # ⌘S, ⌘F, ⌘Z… come Ctrl sugli altri sistemi
         if key in ("F4", "F6", "F7", "F8", "F9", "F11") or (ctrl and key == "comma"):
             return area.owner.on_key(None, event)        # i tasti della finestra valgono anche qui
         if key == "Escape":
@@ -2394,7 +2467,7 @@ class Tab(Gtk.Overlay):
             directory = os.path.expanduser("~")
         try:
             self.term.spawn_async(
-                Vte.PtyFlags.DEFAULT, directory, argv, env,
+                Vte.PtyFlags.DEFAULT, directory, mac.outside(argv) if MAC else argv, env,
                 GLib.SpawnFlags.DEFAULT, None, None, -1, None,
                 self.on_spawned)
         except Exception as error:
@@ -2422,6 +2495,8 @@ class Tab(Gtk.Overlay):
 
     def directory(self):
         """La cartella in cui si trova adesso la shell di questa scheda."""
+        if MAC:
+            return mac.process_directory(self.child_pid) if self.child_pid else None
         try:
             return os.readlink(f"/proc/{self.child_pid}/cwd")
         except (OSError, TypeError):
@@ -2784,6 +2859,8 @@ class Window(Gtk.ApplicationWindow):
 
         self.bar = Gtk.HeaderBar(show_close_button=True, title=TITLE)
         self.bar.get_style_context().add_class("conchiglia")
+        if MAC:
+            self.bar.set_decoration_layout("close,minimize,maximize:")
         new_tab = icon_button("tab-new-symbolic", tr("New tab (Ctrl+Shift+T)"))
         new_tab.connect("clicked", lambda *_: self.new_tab())
         self.bar.pack_start(new_tab)
@@ -3618,7 +3695,8 @@ class Window(Gtk.ApplicationWindow):
             return True
         try:
             subprocess.Popen(editor + [path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+                             stderr=subprocess.DEVNULL, start_new_session=True,
+                             env=mac.clean_env() if MAC else None)
         except OSError:
             tab = self.current_tab()
             if tab is not None:
@@ -3742,6 +3820,36 @@ class Window(Gtk.ApplicationWindow):
         alt = bool(event.state & Gdk.ModifierType.MOD1_MASK)
         key = Gdk.keyval_name(Gdk.keyval_to_lower(event.keyval)) or ""
         tab = next((t for t in self.tabs() if t.term is term), None) or self.current_tab()
+        if MAC:
+            if command_key(event.state):
+                if ctrl and key == "f":
+                    key = "F11"
+                elif key == "q":
+                    self.get_application().quit_politely()
+                    return True
+                elif key in MAC_KEYS:
+                    key = MAC_KEYS[key]
+                elif key in "123456789" and len(key) == 1:
+                    ctrl, alt = False, True             # ⌘1…⌘9: la scheda con quel numero
+                elif key in ("c", "v", "t", "w", "n"):
+                    ctrl = shift = True
+                    if tab is not None and tab.ai_waiting is not None and key == "c":
+                        term.copy_clipboard_format(Vte.Format.TEXT)     # ⌘C copia, non annulla
+                        return True
+                elif key in ("comma", "plus", "equal", "minus", "0", "KP_Add", "KP_Subtract", "KP_0",
+                             "Page_Up", "Page_Down", "Return", "KP_Enter", "ISO_Enter"):
+                    ctrl = True
+                else:
+                    return True         # le altre combinazioni con ⌘ non sono testo per la shell
+            elif alt and not ctrl:
+                # Opzione serve a scrivere: su una tastiera italiana ci sono @ # [ ] { } ~
+                typed = Gdk.keyval_to_unicode(event.keyval)
+                if typed > 0x20 and typed != 0x7f and term is not None:
+                    term.feed_child(chr(typed).encode())
+                    return True
+            elif ctrl and key in ("Tab", "ISO_Left_Tab"):
+                self.step_tab(-1 if shift else 1)
+                return True
         if key == "F11":
             if self.get_window().get_state() & Gdk.WindowState.FULLSCREEN:
                 self.unfullscreen()
@@ -3812,7 +3920,8 @@ class Window(Gtk.ApplicationWindow):
     def on_button(self, term, event):
         if event.type != Gdk.EventType.BUTTON_PRESS:
             return False
-        if event.button == 1 and event.state & Gdk.ModifierType.CONTROL_MASK:
+        if event.button == 1 and (command_key(event.state) if MAC else
+                                  event.state & Gdk.ModifierType.CONTROL_MASK):
             link = term.hyperlink_check_event(event)
             if not link:
                 link, _tag = term.match_check_event(event)
@@ -3827,13 +3936,17 @@ class Window(Gtk.ApplicationWindow):
                     return True
                 return False
             if link:
+                if MAC:
+                    mac.open_with_system(link)
+                    return True
                 try:
                     Gtk.show_uri_on_window(self, link, event.time)
                 except GLib.Error:
                     pass
                 return True
             return False
-        if event.button != 3:
+        if event.button != 3 and not (MAC and event.button == 1
+                                      and event.state & Gdk.ModifierType.CONTROL_MASK):
             return False
         menu = Gtk.Menu()
         panel_shown = self.panel_button.get_active()
@@ -4263,7 +4376,7 @@ class Control:
         self.runs = {}              # numero della scheda → comando di un'AI in corso
         self.server = None
         self.path = None
-        folder = os.path.join(GLib.get_user_runtime_dir(), "conchiglia")
+        folder = runtime_dir()
         path = os.path.join(folder, f"controllo-{os.getpid()}.sock")
         try:
             os.makedirs(folder, mode=0o700, exist_ok=True)
@@ -4541,7 +4654,61 @@ class App(Gtk.Application):
         except (OSError, GLib.Error):
             self.monitor = None
 
+        if MAC:
+            self.mac_menu()
+
+    def mac_menu(self):
+        """La barra dei menu in cima allo schermo, e «Esci» dal Dock."""
+        def act(run):
+            return lambda *_: run()
+
+        def in_window(run):
+            def go(*_):
+                window = self.get_active_window()
+                if isinstance(window, Window):
+                    run(window)
+            return go
+
+        actions = {
+            "quit": act(self.quit_politely),
+            "preferences": in_window(lambda w: w.open_settings()),
+            "new-window": act(self.new_window),
+            "new-tab": in_window(lambda w: w.new_tab()),
+            "tree": in_window(lambda w: w.tree_button.set_active(not w.tree_button.get_active())),
+            "ai": in_window(lambda w: w.ai_button.set_active(not w.ai_button.get_active())),
+            "tiles": in_window(lambda w: w.tile_button.set_active(not w.tile_button.get_active())),
+            "panel": in_window(lambda w: w.panel_button.set_active(not w.panel_button.get_active())),
+        }
+        for name, run in actions.items():
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", run)
+            self.add_action(action)
+        bar = Gio.Menu()
+        for title, entries in (
+                ("Shell", ((tr("New tab"), "new-tab"), (tr("New window"), "new-window"),
+                           (tr("Settings…"), "preferences"))),
+                (tr("View"), ((tr("Folder tree") + " (⌘B)", "tree"), (tr("Side by side") + " (⌘D)", "tiles"),
+                              (tr("Commands") + " (⌘P)", "panel"), ("✦ AI (⌘I)", "ai")))):
+            menu = Gio.Menu()
+            for label, name in entries:
+                menu.append(label, "app." + name)
+            bar.append_submenu(title, menu)
+        self.set_menubar(bar)
+
+    def quit_politely(self):
+        """Chiude le finestre una alla volta: ognuna chiede dei file non salvati e dei comandi in corso."""
+        for window in list(self.get_windows()):
+            if isinstance(window, Window):
+                window.present()
+                if window.on_delete():
+                    return
+                window.destroy()
+
     def do_activate(self):
+        window = self.get_active_window()
+        if MAC and window is not None:      # un clic sull'icona nel Dock torna alla finestra
+            window.present()
+            return
         self.new_window()
 
     def do_shutdown(self):
@@ -4629,12 +4796,12 @@ class App(Gtk.Application):
 
     def open_socket(self):
         """L'indirizzo a cui le shell delle schede dicono che cosa stanno eseguendo."""
-        folder = os.path.join(GLib.get_user_runtime_dir(), "conchiglia")
+        folder = runtime_dir()
         try:
             os.makedirs(folder, mode=0o700, exist_ok=True)
             for name in os.listdir(folder):   # avanzi di finestre chiuse male
                 match = re.fullmatch(r"(?:eventi|controllo|agganci)-(\d+)\.(?:sock|fifo|bash|zsh)", name)
-                if match and not os.path.exists(f"/proc/{match.group(1)}"):
+                if match and not process_alive(match.group(1)):
                     discard(os.path.join(folder, name))
             path = os.path.join(folder, f"eventi-{os.getpid()}.sock")
             if os.path.exists(path):
@@ -4642,6 +4809,8 @@ class App(Gtk.Application):
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
             sock.bind(path)
             os.chmod(path, 0o600)
+            if MAC:                     # di suo un messaggio non potrebbe superare 2 KB
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
             sock.setblocking(False)
         except OSError:
             return
@@ -4669,7 +4838,7 @@ class App(Gtk.Application):
 
     def open_fifo(self):
         """Il canale su cui scrivono le shell ospitate: bash non sa usare l'indirizzo qui sopra."""
-        folder = os.path.join(GLib.get_user_runtime_dir(), "conchiglia")
+        folder = runtime_dir()
         path = os.path.join(folder, f"eventi-{os.getpid()}.fifo")
         try:
             os.makedirs(folder, mode=0o700, exist_ok=True)
@@ -4920,7 +5089,7 @@ class App(Gtk.Application):
             color: {fg};
         }}
         .richiesta .comando {{
-            font-family: monospace;
+            font-family: {MONOSPACE};
         }}
         .velo {{
             background-color: {bg};
@@ -5086,7 +5255,7 @@ class App(Gtk.Application):
             animation: dissolvenza 1000ms ease-out;
         }}
         .pannello .comando {{
-            font-family: monospace;
+            font-family: {MONOSPACE};
             color: {fg};
         }}
         .pannello .nota {{

@@ -16,7 +16,7 @@ import socket
 import sys
 
 NAME = "conchiglia"
-VERSION = "0.3"
+VERSION = "0.4"
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 INSTRUCTIONS = (
@@ -95,6 +95,16 @@ TOOLS = [
 ]
 
 
+def process_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
 class ToolError(Exception):
     """A problem to report to the assistant as the tool's result."""
 
@@ -119,7 +129,7 @@ class Window:
             names = []
         for name in names:
             match = re.fullmatch(r"controllo-(\d+)\.sock", name)
-            if match and os.path.exists(f"/proc/{match.group(1)}"):
+            if match and process_alive(match.group(1)):
                 path = os.path.join(folder, name)
                 try:
                     found.append((os.stat(path).st_mtime, path))

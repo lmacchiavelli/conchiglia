@@ -23,7 +23,7 @@ import time
 import unicodedata
 
 NAME = "conchiglia"
-VERSION = "0.3"
+VERSION = "0.4"
 
 
 # --------------------------------------------------------------------------
@@ -2436,6 +2436,8 @@ class Shell:
             import socket
             with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
                 s.setblocking(False)
+                if sys.platform == "darwin":
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
                 s.sendto(json.dumps(data).encode("utf-8", "replace"), path)
         except (OSError, ValueError):
             pass
