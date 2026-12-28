@@ -16,7 +16,8 @@ check "the shell runs a command" '[ "$("$bin" --shell -c "echo ciao | tr a-z A-Z
 check "the MCP server answers" 'echo "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}" | "$bin" --mcp | grep -q serverInfo'
 
 rm -f /tmp/conchiglia-*.txt
-open --stdout "$shots/output.txt" --stderr "$shots/errors.txt" "$app"
+env -i HOME="$HOME" USER="$USER" SHELL=/bin/zsh PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    open --stdout "$shots/output.txt" --stderr "$shots/errors.txt" "$app"
 for _ in $(seq 40); do ls ~/.cache/conchiglia/eventi-*.sock >/dev/null 2>&1 && break; sleep 1; done
 sleep 8
 check "the window is running" 'pgrep -f "Conchiglia.app/Contents/MacOS/Conchiglia$" >/dev/null'
