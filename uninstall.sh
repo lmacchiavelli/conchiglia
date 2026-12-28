@@ -4,6 +4,7 @@ set -eu
 
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 rm -f "$HOME/.local/bin/conchiglia" "$HOME/.local/bin/conchiglia-app" "$HOME/.local/bin/conchiglia-mcp"
+rm -rf "$HOME/Applications/Conchiglia.app"
 id="io.github.lmacchiavelli.Conchiglia"
 for size in 32 48 64 128 256 512; do
     rm -f "$data/icons/hicolor/${size}x${size}/apps/$id.png"

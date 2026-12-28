@@ -2,6 +2,10 @@
 # Installs Conchiglia into your home directory. No sudo needed.
 set -eu
 
+if [ "$(uname -s)" = Darwin ]; then
+    exec "$(dirname "$0")/install-mac.sh" "$@"
+fi
+
 here=$(cd "$(dirname "$0")" && pwd)
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 bin="$HOME/.local/bin"

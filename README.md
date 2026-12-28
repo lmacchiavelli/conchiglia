@@ -10,19 +10,20 @@
 
 **[Install](#install)** · **[AI on the prompt](#ai-on-the-prompt--bring-your-own-key)** · **[Use it with bash or zsh](#using-bash-or-zsh-in-the-window)** · **[Let an AI assistant use it (MCP)](#let-an-ai-assistant-use-the-shell-mcp)**
 
-Conchiglia is a small, friendly Unix shell with its own window: tabs, terminals side by side, a folder tree, a simple text editor, a side panel of commands, soft animations, and an optional AI that turns plain words into commands right on the prompt — with **your own API key from any provider**. It also has an MCP server, so an AI assistant can use the shell with your consent for every command. If you already have a shell you like, the window can host bash or zsh instead.
+Conchiglia is a small, friendly shell for **Linux and macOS** with its own window: tabs, terminals side by side, a folder tree, a simple text editor, a side panel of commands, soft animations, and an optional AI that turns plain words into commands right on the prompt — with **your own API key from any provider**. It also has an MCP server, so an AI assistant can use the shell with your consent for every command. If you already have a shell you like, the window can host bash or zsh instead.
 
 *Conchiglia* is Italian for "seashell".
 
-Conchiglia is three Python files with no third-party Python packages:
+Conchiglia is a few Python files with no third-party Python packages:
 
 | File | What it is |
 |---|---|
 | `conchiglia.py` | The shell itself. Runs in any terminal. Standard library only. |
 | `conchiglia_app.py` | The window: a standalone program (GTK 3 + VTE) that runs the shell directly, so you never open another terminal first. |
 | `conchiglia_mcp.py` | An MCP server that connects an AI assistant to the open window. Standard library only. |
+| `conchiglia_mac.py` | What the window needs on macOS, and the entry point of `Conchiglia.app`. Standard library only. |
 
-> **Status:** early (0.3) and built for fun. It is a comfortable interactive shell, not a replacement for bash scripts — see [Limitations](#limitations).
+> **Status:** early (0.4) and built for fun. It is a comfortable interactive shell, not a replacement for bash scripts — see [Limitations](#limitations).
 >
 > **How it was made:** Conchiglia was created entirely by an AI agent (Claude) under human supervision — see [How it was made](#how-it-was-made).
 
@@ -148,7 +149,25 @@ The window must be open first. The link is a Unix socket in your private runtime
 
 ## Install
 
-Requirements: Linux, Python 3 (developed on 3.12), and for the window GTK 3, VTE and PyGObject. On Debian or Ubuntu:
+### macOS
+
+macOS 12 or later, Intel or Apple Silicon. Nothing else to install: Python, GTK and VTE are inside the app.
+
+```bash
+git clone https://github.com/lmacchiavelli/conchiglia.git
+cd conchiglia
+./install-mac.sh
+```
+
+It downloads the latest release, checks it, and puts `Conchiglia.app` in the `Applications` folder of your home, plus the commands `conchiglia` and `conchiglia-mcp` in `~/.local/bin`. No `sudo`. To remove it, run `./uninstall.sh`.
+
+You can also download the zip for your Mac from the [releases](https://github.com/lmacchiavelli/conchiglia/releases/latest) (`x86_64` is Intel, `arm64` is Apple Silicon). The app is not notarised by Apple, so a copy downloaded with a browser is blocked the first time: open *System Settings → Privacy & Security* and choose *Open Anyway*. The script above avoids that step.
+
+See [On a Mac](#on-a-mac) for the keys and what is different. To build the app yourself: `./packaging/macos/build.sh`.
+
+### Linux
+
+Requirements: Python 3 (developed on 3.12), and for the window GTK 3, VTE and PyGObject. On Debian or Ubuntu:
 
 ```bash
 sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91
@@ -166,7 +185,7 @@ The installer copies everything into your home directory (no `sudo`): the three 
 
 ## Use
 
-- **As a program:** open your applications menu and start *Conchiglia*.
+- **As a program:** open your applications menu (on a Mac, the `Applications` folder of your home) and start *Conchiglia*.
 - **Inside a terminal you already have open:** run `conchiglia`.
 - **Without installing:** `python3 conchiglia.py` for the shell, `python3 conchiglia_app.py` for the window.
 
@@ -193,6 +212,37 @@ Type `help` in the shell for the built-in help.
 | Ctrl+, | Settings |
 
 In the editor: Ctrl+S save, Ctrl+F find (Enter next, Shift+Enter previous), Ctrl+Z undo, Ctrl+Shift+Z or Ctrl+Y redo, Ctrl+W close the file, Esc back to the terminal.
+
+### On a Mac
+
+The window uses the ⌘ key, and leaves Ctrl to the shell (Ctrl+C stops a command, as in every terminal):
+
+| Keys | Action |
+|---|---|
+| ⌘T / ⌘W / ⌘N | New tab / close tab / new window |
+| ⌘1 … ⌘9, Ctrl+Tab, Ctrl+Shift+Tab | Go to a tab, next, previous |
+| ⌘C / ⌘V | Copy / paste |
+| ⌘+ / ⌘− / ⌘0 | Bigger / smaller / normal text |
+| ⌘B or F6 | Folder tree |
+| ⌘I or F7 | AI on the prompt on / off |
+| ⌘Enter or Ctrl+Enter | Run the line without the AI (AI on) / ask the AI once (AI off) |
+| ⌘D or F8 | Terminals side by side |
+| ⌘P or F9 | Command panel |
+| ⌘E or F4 | Jump between the editor and the terminal |
+| ⌘-click on a link or a file path | Open it |
+| ⌘, | Settings |
+| Ctrl+⌘F | Full screen |
+| ⌘Q | Quit |
+
+In the editor ⌘S, ⌘F, ⌘Z, ⌘Shift+Z and ⌘W do what they say. The Option key writes its characters (`@ # [ ] { } ~` on an Italian keyboard).
+
+What is different from Linux:
+
+- Started from the Finder, the app asks your login shell for `PATH` and the other variables, so your tools are found. The language is the system's one.
+- *Frosted glass* does not use your wallpaper: it is a blend of the theme's colours.
+- The bash that comes with macOS (3.2) is too old to be hosted; zsh works, and so does a newer bash such as Homebrew's.
+- For an MCP client that needs a full path, the server is `~/.local/bin/conchiglia-mcp`.
+- The AI is told that it is writing for macOS, so it uses the options of the macOS tools.
 
 ### Shell built-ins
 
@@ -248,7 +298,8 @@ A hosted bash or zsh cannot write to a Unix socket, so it gets the path of a pri
 - No `if`, `for`, `while`, functions or `( )` subshells yet: it is an interactive shell, not a scripting language. Run scripts with `bash script.sh`.
 - Not a login shell; your default shell stays what it was.
 - The window can host bash and zsh, but not yet fish. In such a tab the *Shell* page of the command panel still lists the commands of Conchiglia's own shell.
-- Linux only so far. The window needs GTK 3 and VTE.
+- Linux and macOS. On Linux the window needs GTK 3 and VTE; on macOS they are inside the app, which takes about SIZE MB.
+- The macOS version is new: it is tried automatically on test machines at every change, but few people have used it yet.
 - A window cannot blur what is behind it: only the desktop can, and GNOME gives applications no way to ask for it. So *Translucent* shows what is behind unblurred, and *Frosted glass* is an imitation made from the wallpaper: it does not show other windows, and it does not follow the window as you move it. The fade-in of new output is switched off in both modes.
 - The built-in editor is plain: no syntax colours, no line numbers in the margin (the status line shows line and column), UTF-8 files up to 5 MB.
 - Two languages so far, English and Italian. A new one is a dictionary next to the `IT` table at the top of each file. Code comments are still mostly in Italian.
@@ -260,12 +311,14 @@ A hosted bash or zsh cannot write to a Unix socket, so it gets the path of a pri
 
 Conchiglia was created entirely by an AI agent ([Claude](https://claude.com/claude-code), by Anthropic) under the supervision of the repository's owner. The owner decided what it should do, tried each version and asked for changes and fixes; the agent wrote all of the code, the tests it ran along the way, this README and the demo recording. The commits say so too: each carries a `Co-Authored-By: Claude` line.
 
-What that means for you: the code is all here, in three files meant to be read, and it has been tried mostly in test windows with simulated input rather than by many people over a long time. If you find something wrong, an issue is the most useful thing you can send.
+What that means for you: the code is all here, in a few files meant to be read, and it has been tried mostly in test windows with simulated input rather than by many people over a long time. If you find something wrong, an issue is the most useful thing you can send.
 
 ## Contributing
 
-Issues and pull requests are welcome. The project aims to stay small: three readable files, no Python dependencies beyond the standard library and PyGObject. Please keep new code in that spirit.
+Issues and pull requests are welcome. The project aims to stay small: a few readable files, no Python dependencies beyond the standard library and PyGObject. Please keep new code in that spirit.
 
 ## License
 
 [MIT](LICENSE)
+
+`Conchiglia.app` for macOS also contains free software by others, unmodified, under their own licences: Python (PSF), GTK, GLib, Pango and VTE (LGPL), and the libraries they need. They come from [conda-forge](https://conda-forge.org) and, for VTE, from [GNOME](https://download.gnome.org/sources/vte/); [build.sh](packaging/macos/build.sh) shows exactly which and how.
