@@ -30,7 +30,7 @@ export SDKROOT CONDA_BUILD_SYSROOT="$SDKROOT"
 [ -d "$env/conda-meta" ] || build/micromamba create -y -p "$env" -c conda-forge --override-channels \
     python=3.13 gtk3 pygobject pycairo adwaita-icon-theme hicolor-icon-theme gobject-introspection \
     pyinstaller cxx-compiler c-compiler meson ninja pkg-config gettext glib simdutf fast_float \
-    gnutls icu lz4-c pcre2 fribidi pango atk-1.0
+    gnutls icu lz4-c pcre2 fribidi pango atk-1.0 zlib expat fmt
 run() { build/micromamba run -p "$env" "$@"; }
 
 if [ ! -f "$env/lib/girepository-1.0/Vte-2.91.typelib" ]; then
@@ -41,9 +41,12 @@ if [ ! -f "$env/lib/girepository-1.0/Vte-2.91.typelib" ]; then
     echo "$VTE_SHA256  build/vte.tar.xz" | shasum -a 256 -c -
     rm -rf "build/vte-$VTE"
     tar -xf build/vte.tar.xz -C build
+    # conda-forge describes fast_float (headers only) to CMake but not to pkg-config.
+    [ -f "$env/lib/pkgconfig/fast_float.pc" ] || printf '%s\n' "Name: fast_float" "Description: fast_float" \
+        "Version: 8.0.0" "Cflags: -I$env/include" > "$env/lib/pkgconfig/fast_float.pc"
     run meson setup "build/vte-$VTE/_build" "build/vte-$VTE" --prefix="$env" --libdir=lib \
         --buildtype=release --wrap-mode=nofallback \
-        -Dgir=true -Dgtk3=true -Dgtk4=false -Dgnutls=true -Dvapi=false -Dglade=false \
+        -Dgir=true -Dgtk3=true -Dgtk4=false -Dgnutls=true -Dvapi=false -Dglade=false -Dapp=false -Dterminfo=false \
         -Ddocs=false -D_b_symbolic_functions=false \
         || { tail -60 "build/vte-$VTE/_build/meson-logs/meson-log.txt"; exit 1; }
     run meson compile -C "build/vte-$VTE/_build"
