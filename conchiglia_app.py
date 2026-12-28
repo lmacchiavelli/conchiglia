@@ -2513,6 +2513,10 @@ class Tab(Gtk.Overlay):
             return go
         term.connect("contents-changed", lambda *_: log("contents-changed"))
         log("spawned", fd)
+        if self.tab_id == 1:
+            GLib.timeout_add(16500, lambda: self.owner.new_tab() and False)
+        self.connect("map", lambda *_: log("map"))
+        term.connect("realize", lambda *_: log("realize"))
         state()
         for ms in (100, 300, 1000, 2000):
             GLib.timeout_add(ms, state)

@@ -30,7 +30,9 @@ if [ $failed = 1 ]; then
 fi
 osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $(pgrep -f 'Conchiglia.app/Contents/MacOS/Conchiglia$' | head -1)) to true"
 sleep 2
-sleep 14
+sleep 12
+shot 0-tab1
+sleep 12
 shot 1-start
 cat "$shots/errors.txt"
 exit 0
