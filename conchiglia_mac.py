@@ -154,20 +154,41 @@ def open_with_system(path):
         return False
 
 
-def set_input_module():
-    """GTK learns from a file where the module is that understands Mac keyboards (accents, Option…)."""
-    module = os.path.join(getattr(sys, "_MEIPASS", ""), "immodules", "im-quartz.so")
-    if not FROZEN or not os.path.isfile(module):
-        return
+def write_module_list(name, text):
     folder = os.path.expanduser("~/.cache/conchiglia")
-    path = os.path.join(folder, "immodules.cache")
+    path = os.path.join(folder, name)
     try:
         os.makedirs(folder, mode=0o700, exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
-            f.write(f'"{module}"\n"quartz" "Mac OS X Quartz" "gtk30" "" "ja:ko:zh:*"\n\n')
+            f.write(text)
+    except OSError:
+        return None
+    return path
+
+
+def set_modules():
+    """GTK finds its modules from lists of full paths, which depend on where the app is now."""
+    if not FROZEN:
+        return
+    # The one that understands Mac keyboards (accents, the Option key).
+    module = os.path.join(sys._MEIPASS, "immodules", "im-quartz.so")
+    if os.path.isfile(module):
+        path = write_module_list("immodules.cache",
+                                 f'"{module}"\n"quartz" "Mac OS X Quartz" "gtk30" "" "ja:ko:zh:*"\n\n')
+        if path:
+            os.environ["GTK_IM_MODULE_FILE"] = path
+    # The ones that read images, icons included.
+    folder = os.path.join(sys._MEIPASS, "lib", "gdk-pixbuf")
+    try:
+        with open(os.path.join(folder, "loaders.cache"), encoding="utf-8") as f:
+            text = f.read()
     except OSError:
         return
-    os.environ["GTK_IM_MODULE_FILE"] = path
+    text = re.sub(r'^"[^"\n]*/(libpixbufloader[^/"\n]+)"$',
+                  lambda match: '"' + os.path.join(folder, "loaders", match.group(1)) + '"', text, flags=re.M)
+    path = write_module_list("loaders.cache", text)
+    if path:
+        os.environ["GDK_PIXBUF_MODULE_FILE"] = path
 
 
 def main():
@@ -183,7 +204,7 @@ def main():
         return conchiglia_mcp.main()
     set_locale()
     set_environment()
-    set_input_module()
+    set_modules()
     # Holding a key repeats it, as in every terminal, instead of offering accented letters.
     output_of(["/usr/bin/defaults", "write", BUNDLE_ID, "ApplePressAndHoldEnabled", "-bool", "false"])
     os.chdir(os.path.expanduser("~"))
