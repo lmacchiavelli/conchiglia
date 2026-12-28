@@ -27,10 +27,10 @@ if [ ! -x build/micromamba ]; then
 fi
 SDKROOT=$(xcrun --show-sdk-path)
 export SDKROOT CONDA_BUILD_SYSROOT="$SDKROOT"
-[ -d "$env/conda-meta" ] || build/micromamba create -y -q -p "$env" -c conda-forge --override-channels \
+[ -d "$env/conda-meta" ] || build/micromamba create -y -p "$env" -c conda-forge --override-channels \
     python=3.13 gtk3 pygobject pycairo adwaita-icon-theme hicolor-icon-theme gobject-introspection \
     pyinstaller cxx-compiler c-compiler meson ninja pkg-config gettext glib simdutf fast_float \
-    gnutls icu lz4-c pcre2 fribidi pango at-spi2-core
+    gnutls icu lz4-c pcre2 fribidi pango atk-1.0
 run() { build/micromamba run -p "$env" "$@"; }
 
 if [ ! -f "$env/lib/girepository-1.0/Vte-2.91.typelib" ]; then
