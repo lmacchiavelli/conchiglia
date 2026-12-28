@@ -31,7 +31,8 @@ export SDKROOT CONDA_BUILD_SYSROOT="$SDKROOT"
 [ -d "$env/conda-meta" ] || build/micromamba create -y -p "$env" -c conda-forge --override-channels \
     python=3.13 gtk3 pygobject pycairo adwaita-icon-theme hicolor-icon-theme gobject-introspection \
     pyinstaller cxx-compiler c-compiler meson ninja pkg-config gettext glib simdutf fast_float \
-    gnutls icu lz4-c pcre2 fribidi pango atk-1.0 zlib expat fmt
+    gnutls icu lz4-c pcre2 fribidi pango atk-1.0 zlib expat fmt librsvg=2.58
+# (librsvg reads the icons: PyInstaller does not see the way newer versions name that part.)
 run() { build/micromamba run -p "$env" "$@"; }
 
 if [ ! -f "$env/lib/girepository-1.0/Vte-2.91.typelib" ]; then

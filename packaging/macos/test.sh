@@ -53,9 +53,11 @@ keys 'keystroke "c" using control down' 2
 type_line "echo dopo > /tmp/conchiglia-5.txt"
 check "Ctrl+C stops a command" 'grep -q dopo /tmp/conchiglia-5.txt'
 keys 'keystroke "b" using command down' 2
+osascript -e 'tell application "System Events" to set position of window 1 of (first process whose frontmost is true) to {-180, 30}' >/dev/null 2>&1
 keys 'keystroke "d" using command down' 3
 shot 2-tree-and-tiles
 keys 'keystroke "d" using command down' 2
+shot 2b-one-tab
 printf 'riga\n' > /tmp/conchiglia-6.txt
 type_line "edit /tmp/conchiglia-6.txt" 3
 keys 'keystroke "prova "' 1

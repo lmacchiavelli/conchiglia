@@ -173,6 +173,9 @@ def set_input_module():
 def main():
     arguments = sys.argv[1:]
     if arguments[:1] == ["--shell"]:
+        # The bundle sets its variables again each time it starts: out of the shell they go.
+        for name in PRIVATE_ENV if FROZEN else ():
+            os.environ.pop(name, None)
         import conchiglia
         return conchiglia.main(arguments[1:])
     if arguments[:1] == ["--mcp"]:
