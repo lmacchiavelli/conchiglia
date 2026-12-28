@@ -1069,7 +1069,8 @@ def http_json(url, headers, payload=None, timeout=60):
         headers={"Content-Type": "application/json", "Accept": "application/json",
                  "User-Agent": "conchiglia", **headers})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.urlopen(request, timeout=timeout,
+                                    context=mac.https_context() if MAC else None) as response:
             return json.loads(response.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as error:
         detail = ""

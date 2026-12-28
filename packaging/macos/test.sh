@@ -15,6 +15,8 @@ shot() { screencapture -x "$shots/$1.png"; }
 check "the shell runs a command" '[ "$("$bin" --shell -c "echo ciao | tr a-z A-Z")" = CIAO ]'
 check "the MCP server answers" 'echo "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}" | "$bin" --mcp | grep -q serverInfo'
 
+check "secure connections work" '"$bin" --check'
+
 rm -f /tmp/conchiglia-*.txt
 env -i HOME="$HOME" USER="$USER" SHELL=/bin/zsh PATH=/usr/bin:/bin:/usr/sbin:/sbin \
     open --stdout "$shots/output.txt" --stderr "$shots/errors.txt" "$app"
