@@ -154,6 +154,22 @@ def open_with_system(path):
         return False
 
 
+def set_input_module():
+    """GTK learns from a file where the module is that understands Mac keyboards (accents, Option…)."""
+    module = os.path.join(getattr(sys, "_MEIPASS", ""), "immodules", "im-quartz.so")
+    if not FROZEN or not os.path.isfile(module):
+        return
+    folder = os.path.expanduser("~/.cache/conchiglia")
+    path = os.path.join(folder, "immodules.cache")
+    try:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f'"{module}"\n"quartz" "Mac OS X Quartz" "gtk30" "" "ja:ko:zh:*"\n\n')
+    except OSError:
+        return
+    os.environ["GTK_IM_MODULE_FILE"] = path
+
+
 def main():
     arguments = sys.argv[1:]
     if arguments[:1] == ["--shell"]:
@@ -164,6 +180,7 @@ def main():
         return conchiglia_mcp.main()
     set_locale()
     set_environment()
+    set_input_module()
     # Holding a key repeats it, as in every terminal, instead of offering accented letters.
     output_of(["/usr/bin/defaults", "write", BUNDLE_ID, "ApplePressAndHoldEnabled", "-bool", "false"])
     os.chdir(os.path.expanduser("~"))

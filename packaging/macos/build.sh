@@ -26,6 +26,7 @@ if [ ! -x build/micromamba ]; then
     chmod +x build/micromamba
 fi
 SDKROOT=$(xcrun --show-sdk-path)
+export MACOSX_DEPLOYMENT_TARGET=12.0
 export SDKROOT CONDA_BUILD_SYSROOT="$SDKROOT"
 [ -d "$env/conda-meta" ] || build/micromamba create -y -p "$env" -c conda-forge --override-channels \
     python=3.13 gtk3 pygobject pycairo adwaita-icon-theme hicolor-icon-theme gobject-introspection \

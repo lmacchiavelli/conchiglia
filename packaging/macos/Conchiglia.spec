@@ -14,7 +14,8 @@ os.environ["DYLD_FALLBACK_LIBRARY_PATH"] = libraries + ":/usr/local/lib:/usr/lib
 analysis = Analysis(
     [os.path.join(root, "conchiglia_mac.py")],
     pathex=[root],
-    binaries=[(os.path.join(libraries, "libvte-2.91.0.dylib"), ".")],
+    binaries=[(os.path.join(libraries, "libvte-2.91.0.dylib"), "."),
+              (os.path.join(libraries, "gtk-3.0", "3.0.0", "immodules", "im-quartz.so"), "immodules")],
     datas=[(os.path.join(root, "LICENSE"), ".")],
     hiddenimports=["conchiglia", "conchiglia_app", "conchiglia_mcp", "gi", "gi.repository.Vte",
                    "gi.repository.Gtk", "gi.repository.Gdk", "gi.repository.GdkPixbuf",

@@ -16,10 +16,15 @@ check "the shell runs a command" '[ "$("$bin" --shell -c "echo ciao | tr a-z A-Z
 check "the MCP server answers" 'echo "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}" | "$bin" --mcp | grep -q serverInfo'
 
 rm -f /tmp/conchiglia-*.txt
-open "$app"
+open --stdout "$shots/output.txt" --stderr "$shots/errors.txt" "$app"
 for _ in $(seq 40); do ls ~/.cache/conchiglia/eventi-*.sock >/dev/null 2>&1 && break; sleep 1; done
-sleep 6
+sleep 8
 check "the window is running" 'pgrep -f "Conchiglia.app/Contents/MacOS/Conchiglia$" >/dev/null'
+if [ $failed = 1 ]; then
+    tail -50 "$shots/errors.txt" "$shots/output.txt"
+    cp ~/Library/Logs/DiagnosticReports/Conchiglia* "$shots/" 2>/dev/null
+    exit 1
+fi
 osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $(pgrep -f 'Conchiglia.app/Contents/MacOS/Conchiglia$' | head -1)) to true"
 sleep 2
 shot 1-start
@@ -65,4 +70,5 @@ osascript -e "tell application \"System Events\" to get name of every menu bar i
 keys 'keystroke "q" using command down' 4
 shot 5-end
 check "Cmd+Q closes it" '! pgrep -f "Conchiglia.app/Contents/MacOS/Conchiglia$" >/dev/null'
+tail -40 "$shots/errors.txt"
 exit $failed
