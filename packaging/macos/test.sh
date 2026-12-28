@@ -32,7 +32,7 @@ type_line "echo uno > /tmp/conchiglia-1.txt"
 check "typing a command runs it" 'grep -q uno /tmp/conchiglia-1.txt'
 type_line "env > /tmp/conchiglia-env.txt"
 check "PATH has Homebrew" 'grep -E "^PATH=.*(/usr/local/bin|/opt/homebrew/bin)" /tmp/conchiglia-env.txt >/dev/null'
-check "LANG is set" 'grep -E "^LANG=.*UTF-8" /tmp/conchiglia-env.txt'
+check "LANG is set" 'grep -E "^LANG=.._...UTF-8" /tmp/conchiglia-env.txt'
 check "the bundle's variables do not leak" '! grep -E "^(GTK_|GDK_|GI_TYPELIB|PANGO_)" /tmp/conchiglia-env.txt'
 type_line "cd /usr/share"
 keys 'keystroke "t" using command down' 3

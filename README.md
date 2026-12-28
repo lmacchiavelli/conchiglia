@@ -298,7 +298,7 @@ A hosted bash or zsh cannot write to a Unix socket, so it gets the path of a pri
 - No `if`, `for`, `while`, functions or `( )` subshells yet: it is an interactive shell, not a scripting language. Run scripts with `bash script.sh`.
 - Not a login shell; your default shell stays what it was.
 - The window can host bash and zsh, but not yet fish. In such a tab the *Shell* page of the command panel still lists the commands of Conchiglia's own shell.
-- Linux and macOS. On Linux the window needs GTK 3 and VTE; on macOS they are inside the app, which takes about SIZE MB.
+- Linux and macOS. On Linux the window needs GTK 3 and VTE; on macOS they are inside the app, which takes about 120 MB (45 to download).
 - The macOS version is new: it is tried automatically on test machines at every change, but few people have used it yet.
 - A window cannot blur what is behind it: only the desktop can, and GNOME gives applications no way to ask for it. So *Translucent* shows what is behind unblurred, and *Frosted glass* is an imitation made from the wallpaper: it does not show other windows, and it does not follow the window as you move it. The fade-in of new output is switched off in both modes.
 - The built-in editor is plain: no syntax colours, no line numbers in the margin (the status line shows line and column), UTF-8 files up to 5 MB.

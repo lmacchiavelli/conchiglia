@@ -25,8 +25,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: ./packaging/macos/build.sh
-      - name: Try the app
-        run: ./packaging/macos/test.sh dist/Conchiglia.app shots
+      - name: Install it
+        run: |
+          ./install-mac.sh dist/*.zip
+          ~/.local/bin/conchiglia -c "echo installed"
+      - name: Try the app, on a Mac in Italian
+        run: |
+          defaults write -g AppleLanguages '("it-SM", "en-US")'
+          defaults write -g AppleLocale it_SM
+          ./packaging/macos/test.sh ~/Applications/Conchiglia.app shots
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -66,11 +73,14 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.ref }}
       - uses: actions/download-artifact@v4
         with:
           path: files
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Conchiglia ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Conchiglia ${GITHUB_REF_NAME#v}" --notes-from-tag
           gh release upload "$GITHUB_REF_NAME" --clobber files/*/dist/*.zip files/*/dist/*.sha256
