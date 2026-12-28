@@ -2446,9 +2446,23 @@ class Tab(Gtk.Overlay):
         self.header.show_all()
 
         self.apply_theme(current_theme())
-        self.start_shell(directory)
+        wait = window.settling() if MAC else 0
+        if wait > 0:
+            GLib.timeout_add(wait, lambda: self.start_when_settled(directory))
+        else:
+            self.start_shell(directory)
 
     # ---- la shell dentro la scheda -------------------------------------------
+
+    def start_when_settled(self, directory):
+        """Su macOS la prima shell parte a finestra ferma.
+
+        Mentre il pannello si apre la finestra cambia misura a ogni fotogramma, e una
+        shell che nasce in quel momento può restare bloccata fino al primo tasto premuto.
+        """
+        if self.tab_id in self.owner.get_application().tabs:
+            self.start_shell(directory)
+        return False
 
     def start_shell(self, directory):
         app = self.owner.get_application()
@@ -2849,6 +2863,7 @@ class Window(Gtk.ApplicationWindow):
         visual = screen.get_rgba_visual()
         if visual is not None and screen.is_composited():
             self.set_visual(visual)
+        self.born = GLib.get_monotonic_time()
         self.panel_widened = 0     # di quanti punti il pannello ha allargato la finestra
         self.tree_widened = 0      # e di quanti l'albero delle cartelle
         self.editor_grown = 0      # di quanti punti l'editor ha alzato la finestra
@@ -3019,6 +3034,10 @@ class Window(Gtk.ApplicationWindow):
             GLib.timeout_add(350, lambda: self.panel_button.set_active(True) or False)
         if app.state.get("albero", False):
             GLib.timeout_add(350, lambda: self.tree_button.set_active(True) or False)
+
+    def settling(self):
+        """Quanti millisecondi mancano prima che la finestra appena aperta smetta di muoversi."""
+        return max(0, 1000 - (GLib.get_monotonic_time() - self.born) // 1000)
 
     # ---- schede --------------------------------------------------------------
 

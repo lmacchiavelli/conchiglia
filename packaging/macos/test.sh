@@ -31,7 +31,9 @@ fi
 osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $(pgrep -f 'Conchiglia.app/Contents/MacOS/Conchiglia$' | head -1)) to true"
 sleep 2
 # Nobody has touched a key yet: the shell must be waiting for one, with its prompt already read.
-idle() { ! sample "$(pgrep -n -f -- "Conchiglia --shell")" 1 2>/dev/null | grep -q tcsetattr; }
+# (The title of the window comes from the shell, together with the prompt.)
+title() { osascript -e 'tell application "System Events" to get name of window 1 of (first process whose name is "Conchiglia")'; }
+idle() { title | tee /dev/stderr | grep -q "· conchiglia" && ! sample "$(pgrep -n -f -- "Conchiglia --shell")" 1 2>/dev/null | grep -q tcsetattr; }
 sleep 3
 shot 1-start
 check "the prompt appears by itself" idle
@@ -82,5 +84,15 @@ osascript -e "tell application \"System Events\" to get name of every menu bar i
 keys 'keystroke "q" using command down' 4
 shot 5-end
 check "Cmd+Q closes it" '! pgrep -f "Conchiglia.app/Contents/MacOS/Conchiglia$" >/dev/null'
+
+mkdir -p ~/.config/conchiglia
+echo '{"shell": "zsh"}' > ~/.config/conchiglia/finestra.json
+open "$app"
+sleep 9
+shot 6-zsh
+type_line "echo \$ZSH_VERSION > /tmp/conchiglia-7.txt" 3
+check "the window hosts zsh" 'grep -q "^5" /tmp/conchiglia-7.txt'
+shot 7-zsh
+keys 'keystroke "q" using command down' 3
 tail -40 "$shots/errors.txt"
 exit $failed
