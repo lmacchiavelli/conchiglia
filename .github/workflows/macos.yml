@@ -2,7 +2,7 @@ name: macOS app
 
 on:
   push:
-    branches: [main, mac]
+    branches: [main, mac, mac-start]
     tags: ["v*"]
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
