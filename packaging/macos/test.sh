@@ -30,12 +30,11 @@ if [ $failed = 1 ]; then
 fi
 osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $(pgrep -f 'Conchiglia.app/Contents/MacOS/Conchiglia$' | head -1)) to true"
 sleep 2
-for t in 0 5 15; do
-    sleep $t; date +%T; shot "1-start-$t"
-    ps -axo pid,ppid,stat,etime,wchan,command | grep "[-]-shell"
-done
-p=$(pgrep -f -- "Conchiglia --shell" | head -1)
-sample "$p" 1 2>/dev/null | sed -n '/Call graph/,/Total number/p' | head -60
+# Nobody has touched a key yet: the shell must be waiting for one, with its prompt already read.
+idle() { ! sample "$(pgrep -n -f -- "Conchiglia --shell")" 1 2>/dev/null | grep -q tcsetattr; }
+sleep 3
+shot 1-start
+check "the prompt appears by itself" idle
 type_line "echo uno > /tmp/conchiglia-1.txt"
 check "typing a command runs it" 'grep -q uno /tmp/conchiglia-1.txt'
 type_line "env > /tmp/conchiglia-env.txt"
@@ -56,6 +55,9 @@ keys 'key code 5 using option down' 0.5        # Option+G: © on a US keyboard
 type_line " > /tmp/conchiglia-4.txt"
 check "Option writes its characters" 'grep -q "a©" /tmp/conchiglia-4.txt'
 type_line "ls /"
+type_line "sleep 4 && echo da solo" 7
+shot 1b-alone
+check "output appears by itself after a while" idle
 type_line "sleep 30" 1
 keys 'keystroke "c" using control down' 2
 type_line "echo dopo > /tmp/conchiglia-5.txt"

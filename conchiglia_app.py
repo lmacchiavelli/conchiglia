@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import select
 import shlex
 import shutil
 import socket
@@ -4658,6 +4659,33 @@ class App(Gtk.Application):
 
         if MAC:
             self.mac_menu()
+
+            self.nudge_pipe = os.pipe()
+            self.nudge_watch = 0
+            GLib.timeout_add(60, self.mac_nudge)
+
+    def mac_nudge(self):
+        """Sveglia la finestra quando una shell ha scritto e nessuno ha ancora letto.
+
+        Su macOS GTK aspetta i dati in un thread a parte, con un poll che riusa
+        finché i descrittori sono gli stessi, e quel poll a volte non si accorge
+        di ciò che arriva: il testo resterebbe fermo fino al primo tasto premuto.
+        Aggiungere o togliere un descrittore qualunque lo fa ripartire.
+        """
+        waiting = False
+        for tab in list(self.tabs.values()):
+            try:
+                fd = tab.term.get_pty().get_fd()
+                waiting = waiting or bool(select.select([fd], [], [], 0)[0])
+            except (AttributeError, OSError, ValueError):
+                continue
+        if waiting:
+            if self.nudge_watch:
+                GLib.source_remove(self.nudge_watch)
+                self.nudge_watch = 0
+            else:
+                self.nudge_watch = GLib.io_add_watch(self.nudge_pipe[0], GLib.IO_IN, lambda *_: True)
+        return True
 
     def mac_menu(self):
         """La barra dei menu in cima allo schermo, e «Esci» dal Dock."""
