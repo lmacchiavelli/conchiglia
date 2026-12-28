@@ -888,11 +888,12 @@ def rgba(text):
 def terminal_font():
     if MAC:
         return Pango.FontDescription.from_string("Menlo 13")
-    try:
-        name = Gio.Settings.new("org.gnome.desktop.interface").get_string(
-            "monospace-font-name")
-    except Exception:
-        name = ""
+    # Senza lo schema di GNOME, Gio.Settings.new chiuderebbe il programma: prima si guarda se c'è.
+    source = Gio.SettingsSchemaSource.get_default()
+    schema = source.lookup("org.gnome.desktop.interface", True) if source is not None else None
+    name = ""
+    if schema is not None and schema.has_key("monospace-font-name"):
+        name = Gio.Settings.new("org.gnome.desktop.interface").get_string("monospace-font-name")
     font = Pango.FontDescription.from_string(name or "Monospace 12")
     if font.get_size() < 12 * Pango.SCALE:
         font.set_size(12 * Pango.SCALE)
