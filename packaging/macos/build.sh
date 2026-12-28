@@ -45,7 +45,9 @@ if [ ! -f "$env/lib/girepository-1.0/Vte-2.91.typelib" ]; then
     # conda-forge describes fast_float (headers only) to CMake but not to pkg-config.
     [ -f "$env/lib/pkgconfig/fast_float.pc" ] || printf '%s\n' "Name: fast_float" "Description: fast_float" \
         "Version: 8.0.0" "Cflags: -I$env/include" > "$env/lib/pkgconfig/fast_float.pc"
-    run meson setup "build/vte-$VTE/_build" "build/vte-$VTE" --prefix="$env" --libdir=lib \
+    # The app carries its own libc++, so what the oldest macOS lacks is not a problem.
+    run env CPPFLAGS="-D_LIBCPP_DISABLE_AVAILABILITY -isystem $env/include" \
+        meson setup "build/vte-$VTE/_build" "build/vte-$VTE" --prefix="$env" --libdir=lib \
         --buildtype=release --wrap-mode=nofallback \
         -Dgir=true -Dgtk3=true -Dgtk4=false -Dgnutls=true -Dvapi=false -Dglade=false -Dapp=false -Dterminfo=false \
         -Ddocs=false -D_b_symbolic_functions=false \
