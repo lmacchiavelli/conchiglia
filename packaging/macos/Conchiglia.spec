@@ -1,14 +1,20 @@
 # PyInstaller recipe for Conchiglia.app. Use build.sh, which calls it.
 import os
 import re
+import sys
 
 root = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
 with open(os.path.join(root, "conchiglia.py"), encoding="utf-8") as f:
     version = re.search(r'^VERSION = "([^"]+)"', f.read(), re.M).group(1)
 
+# Where PyInstaller has to look for the GTK libraries.
+libraries = os.path.join(sys.prefix, "lib")
+os.environ["DYLD_FALLBACK_LIBRARY_PATH"] = libraries + ":/usr/local/lib:/usr/lib"
+
 analysis = Analysis(
     [os.path.join(root, "conchiglia_mac.py")],
     pathex=[root],
+    binaries=[(os.path.join(libraries, "libvte-2.91.0.dylib"), ".")],
     datas=[(os.path.join(root, "LICENSE"), ".")],
     hiddenimports=["conchiglia", "conchiglia_app", "conchiglia_mcp", "gi", "gi.repository.Vte",
                    "gi.repository.Gtk", "gi.repository.Gdk", "gi.repository.GdkPixbuf",
