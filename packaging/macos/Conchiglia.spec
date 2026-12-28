@@ -29,7 +29,7 @@ app = BUNDLE(
         "CFBundleDisplayName": "Conchiglia",
         "CFBundleLocalizations": ["en", "it"],
         "LSApplicationCategoryType": "public.app-category.developer-tools",
-        "LSMinimumSystemVersion": os.environ["CONCHIGLIA_MACOS"],
+        "LSMinimumSystemVersion": "12.0",
         "NSHighResolutionCapable": True,
         "NSHumanReadableCopyright": "MIT License",
     },

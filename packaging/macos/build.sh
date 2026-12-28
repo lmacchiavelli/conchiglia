@@ -1,35 +1,70 @@
 #!/bin/bash
-# Builds dist/Conchiglia.app and a zip of it, on a Mac with Homebrew.
-# Everything the program needs goes into the app: whoever uses it needs neither Homebrew nor Python.
+# Builds dist/Conchiglia.app and a zip of it, on a Mac with the Xcode command line tools.
+# GTK, Python and the rest come ready-made from conda-forge, into build/; VTE, which it does not
+# have, is compiled here. Everything goes into the app: whoever uses it needs nothing else.
 set -euo pipefail
+
+VTE=0.84.3
+VTE_SHA256=eb3cfccf16d394956ab3f339115aa20b0c736ffbd279daf980a660deb70f985d
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 cd "$root"
-
-brew install --quiet gtk+3 vte3 pygobject3 adwaita-icon-theme python@3.14
-python="$(brew --prefix python@3.14)/bin/python3.14"
-rm -rf build dist
+case "$(uname -m)" in
+    x86_64) platform=osx-64 ;;
+    *) platform=osx-arm64 ;;
+esac
+rm -rf dist build/Conchiglia
 mkdir -p build
-"$python" -m venv --system-site-packages build/venv
-build/venv/bin/pip install --quiet "pyinstaller>=6.16"
+
+# The tools and libraries, in a folder of their own.
+export MAMBA_ROOT_PREFIX="$root/build/mamba"
+env="$root/build/env"
+if [ ! -x build/micromamba ]; then
+    curl -fsSL -o build/micromamba \
+        "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-$platform"
+    chmod +x build/micromamba
+fi
+SDKROOT=$(xcrun --show-sdk-path)
+export SDKROOT CONDA_BUILD_SYSROOT="$SDKROOT"
+[ -d "$env/conda-meta" ] || build/micromamba create -y -q -p "$env" -c conda-forge --override-channels \
+    python=3.13 gtk3 pygobject pycairo adwaita-icon-theme hicolor-icon-theme gobject-introspection \
+    pyinstaller cxx-compiler c-compiler meson ninja pkg-config gettext glib simdutf fast_float \
+    gnutls icu lz4-c pcre2 fribidi pango at-spi2-core
+run() { build/micromamba run -p "$env" "$@"; }
+
+if [ ! -f "$env/lib/girepository-1.0/Vte-2.91.typelib" ]; then
+    curl -fsSL -o build/vte.tar.xz "https://download.gnome.org/sources/vte/${VTE%.*}/vte-$VTE.tar.xz"
+    echo "$VTE_SHA256  build/vte.tar.xz" | shasum -a 256 -c -
+    rm -rf "build/vte-$VTE"
+    tar -xf build/vte.tar.xz -C build
+    run meson setup "build/vte-$VTE/_build" "build/vte-$VTE" --prefix="$env" --libdir=lib \
+        --buildtype=release --wrap-mode=nofallback \
+        -Dgir=true -Dgtk3=true -Dgtk4=false -Dgnutls=true -Dvapi=false -Dglade=false \
+        -Ddocs=false -D_b_symbolic_functions=false \
+        || { tail -60 "build/vte-$VTE/_build/meson-logs/meson-log.txt"; exit 1; }
+    run meson compile -C "build/vte-$VTE/_build"
+    run meson install -C "build/vte-$VTE/_build" --quiet
+fi
 
 set=build/Conchiglia.iconset
 mkdir -p "$set"
 for size in 16 32 128 256 512; do
     double=$((size * 2))
     sips -z $size $size icons/conchiglia-512.png --out "$set/icon_${size}x${size}.png" >/dev/null
-    [ $double -gt 512 ] || sips -z $double $double icons/conchiglia-512.png --out "$set/icon_${size}x${size}@2x.png" >/dev/null
+    [ $double -gt 512 ] || sips -z $double $double icons/conchiglia-512.png \
+        --out "$set/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$set" -o build/Conchiglia.icns
 
 export CONCHIGLIA_ICON="$root/build/Conchiglia.icns"
-CONCHIGLIA_MACOS="$(sw_vers -productVersion | cut -d. -f1).0"
-export CONCHIGLIA_MACOS
-build/venv/bin/pyinstaller --noconfirm --log-level WARN "$here/Conchiglia.spec"
+run pyinstaller --noconfirm --log-level WARN "$here/Conchiglia.spec"
 
 codesign --force --deep --sign - dist/Conchiglia.app
 codesign --verify --deep --strict dist/Conchiglia.app
+echo "Minimum macOS of the libraries inside:"
+find dist/Conchiglia.app -name '*.dylib' -exec otool -l {} + 2>/dev/null \
+    | awk '$1 == "minos" || ($1 == "version" && NF == 2) {print $2}' | sort | uniq -c
 name="Conchiglia-macos-$(uname -m).zip"
 (cd dist && ditto -c -k --keepParent Conchiglia.app "$name" && shasum -a 256 "$name" > "$name.sha256")
 ls -lh "dist/$name"
