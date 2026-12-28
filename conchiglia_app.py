@@ -2482,6 +2482,48 @@ class Tab(Gtk.Overlay):
             self.term.feed((tr("Cannot start the shell: {}").format(message) + "\r\n").encode())
             return
         self.child_pid = pid
+        import fcntl, struct, termios, time
+        t0 = time.monotonic()
+        fd = term.get_pty().get_fd()
+        def log(*what):
+            print(f"{time.monotonic() - t0:6.2f}", self.tab_id, *what, file=sys.stderr, flush=True)
+        def state():
+            out = []
+            for name, code in (("OUTQ", 0x40047473), ("NREAD", 0x4004667f)):
+                try:
+                    out.append((name, struct.unpack("i", fcntl.ioctl(fd, code, b"\0" * 4))[0]))
+                except OSError as e:
+                    out.append((name, str(e)))
+            p = select.poll(); p.register(fd, 0x1 | 0x2 | 0x10 | 0x8)
+            try:
+                a = termios.tcgetattr(fd)[:4]
+            except Exception as e:
+                a = e
+            log("select", bool(select.select([fd], [], [], 0)[0]), "poll", p.poll(0), out, "attr", a)
+            return False
+        def step(name, run):
+            def go():
+                state()
+                try:
+                    log("==", name, run())
+                except Exception as e:
+                    log("==", name, "error", e)
+                GLib.timeout_add(700, state)
+                return False
+            return go
+        term.connect("contents-changed", lambda *_: log("contents-changed"))
+        log("spawned", fd)
+        state()
+        for ms in (100, 300, 1000, 2000):
+            GLib.timeout_add(ms, state)
+        for ms, name, run in (
+                (4000, "tcflow on", lambda: termios.tcflow(fd, termios.TCOON)),
+                (6000, "resize", lambda: fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 29, 99, 0, 0))),
+                (8000, "watch", lambda: term.watch_child(pid)),
+                (10000, "TIOCSTART", lambda: fcntl.ioctl(fd, 0x2000746e)),
+                (12000, "read", lambda: os.read(fd, 4000)),
+                (14000, "write", lambda: term.feed_child(b" "))):
+            GLib.timeout_add(ms, step(name, run))
 
     def on_child_exited(self, term, status):
         self.child_pid = None

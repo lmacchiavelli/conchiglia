@@ -2,7 +2,7 @@ name: macOS app
 
 on:
   push:
-    branches: [main, mac, mac-start]
+    branches: [main, mac, mac-start, mac-debug]
     tags: ["v*"]
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-15]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
