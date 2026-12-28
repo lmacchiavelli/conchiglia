@@ -21,7 +21,7 @@ mkdir -p build
 export MAMBA_ROOT_PREFIX="$root/build/mamba"
 env="$root/build/env"
 if [ ! -x build/micromamba ]; then
-    curl -fsSL -o build/micromamba \
+    curl -fsSL --retry 5 --retry-all-errors -o build/micromamba \
         "https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-$platform"
     chmod +x build/micromamba
 fi
@@ -34,7 +34,10 @@ export SDKROOT CONDA_BUILD_SYSROOT="$SDKROOT"
 run() { build/micromamba run -p "$env" "$@"; }
 
 if [ ! -f "$env/lib/girepository-1.0/Vte-2.91.typelib" ]; then
-    curl -fsSL -o build/vte.tar.xz "https://download.gnome.org/sources/vte/${VTE%.*}/vte-$VTE.tar.xz"
+    for from in https://download.gnome.org https://ftp.acc.umu.se/pub/gnome https://download.gnome.org; do
+        curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o build/vte.tar.xz \
+            "$from/sources/vte/${VTE%.*}/vte-$VTE.tar.xz" && break
+    done
     echo "$VTE_SHA256  build/vte.tar.xz" | shasum -a 256 -c -
     rm -rf "build/vte-$VTE"
     tar -xf build/vte.tar.xz -C build
